@@ -216,3 +216,160 @@ test('conciliación con el Excel real', { skip: !real.length && 'sin Excel en da
   assert.equal(del.modalidad.reduce((a, x) => a + x.u, 0), esperado.netaU);
   assert.equal(E.cancelReport(ctx).u, esperado.cancU);
 });
+
+// ───────────────────────── v2: tendencias, pronóstico, FBF, puntajes, plan, datos complementarios ─────────────────────────
+const ctxBase = () => E.runAll(parsed().rows, {});
+const xtra = (tipo, aoa) => ({ ...E.parseExtra(tipo, aoa, null), archivo: `${tipo}.xlsx`, fecha: new Date().toISOString() });
+
+test('horizontes: sólo los que el archivo permite y con nota explicativa', () => {
+  const ctx = ctxBase();
+  const h = Object.fromEntries(ctx.H.map((x) => [x.h, x]));
+  assert.ok(h[3].comparable && h[7].comparable);
+  for (const d of [21, 30, 60, 90]) { assert.equal(h[d].disponible, false); assert.match(h[d].nota, /no alcanza/); }
+  assert.ok(ctx.parciales.length >= 1, 'primer y último día del corte se marcan como parciales');
+});
+
+test('tendencias: 11 clases, cada una con razón; SKU que dejó de vender, que crece y con poco volumen', () => {
+  const ctx = ctxBase();
+  for (const s of ctx.list) { assert.ok(E.TEND_ORDEN.includes(s.tr.cls)); assert.ok(s.tr.razon.length > 5); }
+  assert.equal(ctx.S.get('222').tr.cls, 'sin_ventas');
+  assert.ok(E.TEND_CRECE.includes(ctx.S.get('012345678').tr.cls));
+  assert.equal(ctx.S.get('444').tr.cls, 'insuficiente');
+});
+
+test('pronóstico: rangos ordenados, confianza y días de quiebre que no cuentan como demanda baja', () => {
+  const ctx = ctxBase();
+  for (const s of ctx.list) {
+    for (const h of [7, 14, 30]) { const x = s.fc.h[h]; assert.ok(x.cons <= x.esp && x.esp <= x.opt, `${s.sku} h${h}`); }
+    assert.ok(s.fc.h[7].esp <= s.fc.h[14].esp && s.fc.h[14].esp <= s.fc.h[30].esp);
+    assert.ok(['Alta', 'Media', 'Baja', 'Insuficiente'].includes(s.fc.confianza));
+  }
+  assert.equal(ctx.S.get('444').fc.confianza, 'Insuficiente');
+  assert.ok(ctx.S.get('444').fc.censurados >= 1, 'cancelación por falta de stock sin venta ese día = día censurado');
+  assert.ok(ctx.fcResumen.tabla.length > 0 && ctx.fcResumen.notas.some((n) => /30 días/.test(n)), 'avisa que 30 días supera la historia');
+  // Con histórico de inventario en 0 los días sin venta dejan de leerse como demanda nula.
+  const dias = []; for (let d = 18; d <= 28; d++) dias.push([`2026-11-${d}`, '555', 0]);
+  const hist = xtra('hist_inv', [['Fecha', 'SKU del vendedor', 'Stock'], ...dias]);
+  const c2 = E.runAll(parsed().rows, { extras: { hist_inv: hist } });
+  const sin = ctx.S.get('555').fc, con = c2.S.get('555').fc;
+  assert.ok(con.censurados > sin.censurados);
+  assert.ok(con.rate > sin.rate, `ritmo con quiebre excluido ${con.rate} > ${sin.rate}`);
+  assert.ok(con.notas.some((n) => /falta de stock/.test(n)));
+});
+
+test('FBF: clases A–I, sin inventario son candidatos y el simulador pide inventario', () => {
+  const ctx = ctxBase();
+  for (const s of ctx.list) assert.ok(E.FBF_ORDEN.includes(s.fbf.cls));
+  for (const s of ctx.list) for (const o of s.opps.filter((o) => /^fbf_/.test(o.tipo))) assert.notEqual(o.nivel, 'respaldada', 'sin inventario no hay acción FBF respaldada');
+  const sim = E.simulate(ctx, { escenario: 'base' });
+  assert.equal(sim.requiereInventario, true);
+  assert.ok(sim.filas.every((f) => f.sugerido === null));
+});
+
+test('simulador FBF: tope en stock SAP asignable y recorte por capacidad', () => {
+  const inv = xtra('inv_fbf', [['SKU del vendedor', 'Stock disponible'], ['333', 0], ['012345678', 0]]);
+  const sap = xtra('inv_sap', [['Material', 'Libre utilizacion'], ['333', 500], ['012345678', 500]]);
+  const ctx = E.runAll(parsed().rows, { extras: { inv_fbf: inv, inv_sap: sap } });
+  const sim = E.simulate(ctx, { escenario: 'alta' });
+  const env = sim.filas.filter((f) => f.sugerido > 0);
+  assert.ok(env.length >= 1);
+  for (const f of env) assert.ok(f.sugerido <= f.asignable && f.sugerido <= f.necesidad);
+  const tope = E.simulate(ctx, { escenario: 'alta', capacidad: 1 });
+  assert.ok(tope.totales.unidades <= 1);
+  if (sim.totales.unidades > 1) assert.ok(tope.totales.recortes >= 1, 'informa el recorte por capacidad');
+});
+
+test('puntajes: un dato faltante no vale cero, impacto sin duplicar y confianza aparte de la prioridad', () => {
+  const ctx = ctxBase();
+  for (const s of ctx.list) {
+    assert.equal(s.componentes.sobrestock, null, 'sin inventario: sobrestock «sin datos», no cero');
+    assert.ok(s.scoresFaltan.inventario.sin.includes('sobrestock'));
+    assert.ok(s.scoresFaltan.inventario.cobertura < 1);
+    if (!s.opps.length) continue;
+    assert.equal(s.impacto, Math.max(0, ...s.opps.map((o) => o.impacto || 0)), 'impacto = el mayor, no la suma');
+    const ejes = [...new Set(s.opps.map((o) => o.eje))];
+    assert.equal(s.score, Math.max(...ejes.map((e) => s.scores[e] ?? 0)));
+    assert.equal(s.confianza, s.principal.confianza);
+  }
+  // Pesos configurables: cambiar el peso del eje comercial cambia sus puntajes.
+  const R = E.mergeRules({});
+  R.pesos.comercial = Object.fromEntries(Object.keys(R.pesos.comercial).map((k) => [k, k === 'demanda' ? 1 : 0]));
+  const c2 = E.runAll(parsed().rows, { reglas: R });
+  const top = c2.list.reduce((a, s) => (s.m > a.m ? s : a));
+  assert.equal(top.scores.comercial, 100, 'sólo demanda: el SKU de mayor venta queda en 100');
+});
+
+test('plan de acción: una tarea por SKU y tipo, impacto sin duplicar y seguimiento sin causalidad', () => {
+  const ctx = ctxBase();
+  const tasks = E.buildTasks(ctx, {});
+  assert.equal(new Set(tasks.map((t) => t.id)).size, tasks.length);
+  const porSku = new Map();
+  for (const t of tasks) porSku.set(t.sku, Math.max(porSku.get(t.sku) || 0, t.impacto || 0));
+  assert.equal(E.impactNoDup(tasks), [...porSku.values()].reduce((a, b) => a + b, 0));
+  const t0 = tasks.find((t) => t.sku === '012345678');
+  const ejec = ctx.hasta - 6;
+  const st = { [t0.id]: { estado: 'ejecutada', fechaEjecucion: ejec, responsable: 'Comercial' }, '999|precio': { estado: 'descartada', motivoDescarte: 'No aplica', prod: 'Viejo' } };
+  const t2 = E.buildTasks(ctx, st);
+  assert.ok(t2.some((t) => t.sku === '999' && !t.vigente), 'conserva tareas con historia aunque ya no estén vigentes');
+  const seg = E.trackResults(parsed().rows, ctx, t2);
+  assert.equal(seg.length, 1);
+  assert.equal(seg[0].res[7].estado, 'Evaluado');
+  assert.ok(['Mejoró', 'Empeoró', 'Sin cambio', 'Sin ventas'].includes(seg[0].res[7].resultado));
+  assert.equal(seg[0].res[14].estado, 'Pendiente de datos');
+});
+
+test('datos complementarios: mapeo manual de columnas y vigencia de cada fuente', () => {
+  let err;
+  try { E.parseExtra('costos', [['Código', 'Valor'], ['333', 1000]], null); } catch (e) { err = e; }
+  assert.ok(err?.mapeable, 'error que ofrece mapear columnas');
+  assert.deepEqual(err.headers, ['Código', 'Valor']);
+  const r = E.parseExtra('costos', [['Código', 'Valor'], ['333', 1000]], null, { sku: 'Código', costo: 'Valor' });
+  assert.equal(r.registros['333'].costo, 1000);
+  assert.deepEqual(r.mapeo, { sku: 'Código', costo: 'Valor' });
+  const hace10 = new Date(Date.now() - 10 * 86400000).toISOString();
+  const st = E.staleness({ inv_fbf: { fecha: hace10 }, catalogo: { fecha: hace10 } });
+  assert.equal(st.inv_fbf.vencida, true);
+  assert.equal(st.catalogo.vencida, false);
+  assert.equal(E.templateHeaders('costos')[0], 'SKU del vendedor');
+});
+
+test('precios: nunca sugiere bajo el precio mínimo rentable y alerta margen bajo 20 %', () => {
+  const comp = xtra('competencia', [['SKU del vendedor', 'Precio competencia'], ['555', 40000]]);
+  const caro = E.runAll(parsed().rows, { extras: { competencia: comp, costos: xtra('costos', [['SKU del vendedor', 'Costo'], ['555', 45000]]) } }).S.get('555').precio;
+  assert.ok(caro.minRentable > caro.compPrecio);
+  assert.equal(caro.sugerido, null, 'no propone igualar a la competencia bajo el mínimo rentable');
+  assert.ok(caro.recs.some((r) => r.tipo === 'precio_competencia' && /No bajar/.test(r.accion)));
+  assert.ok(caro.recs.some((r) => r.tipo === 'margen_bajo'));
+  const barato = E.runAll(parsed().rows, { extras: { competencia: comp, costos: xtra('costos', [['SKU del vendedor', 'Costo'], ['555', 20000]]) } }).S.get('555').precio;
+  assert.ok(barato.sugerido >= barato.minRentable);
+  const sinCosto = E.runAll(parsed().rows, { extras: { competencia: comp } }).S.get('555').precio;
+  assert.ok(sinCosto.recs.every((r) => r.nivel !== 'respaldada' || r.tipo !== 'precio_competencia'), 'sin costos la sugerencia es candidata');
+});
+
+test('rentabilidad sólo con costos; publicidad sin datos sólo propone auditar', () => {
+  assert.equal(E.profitReport(ctxBase()).disponible, false);
+  const c = E.runAll(parsed().rows, { extras: { costos: xtra('costos', [['SKU del vendedor', 'Costo'], ['555', 20000], ['333', 10000]]) } });
+  const p = E.profitReport(c);
+  assert.equal(p.disponible, true);
+  assert.ok(p.faltan.some((f) => /comisiones/.test(f)));
+  const a0 = E.adsReport(ctxBase());
+  assert.equal(a0.hayAds, false);
+  assert.ok(a0.rows.every((r) => r.clase === 'auditar' && r.nivel === 'candidato'));
+  const ads = xtra('publicidad', [['SKU del vendedor', 'Inversion', 'Ventas atribuidas'], ['012345678', 100000, 50000]]);
+  const a1 = E.adsReport(E.runAll(parsed().rows, { extras: { publicidad: ads } }));
+  const r = a1.rows.find((x) => x.sku === '012345678');
+  assert.equal(r.clase, 'revisar_roas');
+  assert.equal(r.roas, 0.5);
+  assert.equal(r.nivel, 'respaldada');
+});
+
+test('cada recomendación trae datos, regla, nivel y confianza', () => {
+  const ctx = ctxBase();
+  const niveles = new Set(['respaldada', 'candidato', 'insuficiente']);
+  for (const s of ctx.list) for (const o of s.opps) {
+    assert.ok(niveles.has(o.nivel), `${s.sku} ${o.tipo} nivel`);
+    assert.ok(o.regla && o.datos && o.accion && o.evidencia, `${s.sku} ${o.tipo} explica datos, regla y evidencia`);
+    assert.ok(Array.isArray(o.faltan));
+    assert.ok(o.confianza);
+  }
+});

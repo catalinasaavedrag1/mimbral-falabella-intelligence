@@ -16,7 +16,7 @@ const tmp = mkdtempSync(join(tmpdir(), 'mfi-e2e-'));
 const dataDir = join(ROOT, 'data');
 const real = existsSync(dataDir) ? readdirSync(dataDir).filter((f) => /\.xlsx$/i.test(f)) : [];
 let excel;
-if (real.length) excel = join(dataDir, real[0]);
+if (real.length && !process.env.MFI_FIXTURE) excel = join(dataDir, real[0]);
 else {
   const wb = XLSX.utils.book_new();
   XLSX.utils.book_append_sheet(wb, XLSX.utils.aoa_to_sheet(buildFixture()), 'Sheet 1');
@@ -178,23 +178,77 @@ log('inventario FBF cargado y columnas de cobertura');
 await go('categorias');
 await page.click('#content #tblCat table.t tbody tr:first-child');
 await page.waitForSelector('#tblSku table.t');
-await page.click('#tblSku table.t tbody tr:nth-child(1) td.ck input');
-await page.click('#tblSku table.t tbody tr:nth-child(2) td.ck input');
+const nSkuCat = Math.min(2, await page.locator('#tblSku table.t tbody tr td.ck input').count());
+for (let i = 1; i <= nSkuCat; i++) await page.click(`#tblSku table.t tbody tr:nth-child(${i}) td.ck input`);
 await page.fill('#bulkCat', 'Prueba E2E');
 await page.click('#bulkApply');
 await page.waitForTimeout(300);
 assert.ok((await page.$$eval('#fCategoria option', (o) => o.map((x) => x.textContent))).includes('Prueba E2E'));
 log('asignación de categoría en bloque');
 
-// 12. Todos los módulos y exportación de cada reporte.
-for (const m of ['inicio', 'productos', 'fbf', 'recuperacion', 'canales', 'categorias', 'modalidades', 'cancelaciones']) {
+// 12. Los 17 módulos se muestran sin error; exporta los que tienen tabla.
+const MODULOS = ['inicio', 'plan', 'evolucion', 'productos', 'demanda', 'pronostico', 'recuperacion', 'categorias', 'canales', 'geografia', 'fbf', 'logistica', 'cancelaciones', 'precios', 'publicidad', 'rentabilidad', 'carga'];
+let exportados = 0;
+for (const m of MODULOS) {
   await go(m);
-  const [d] = await Promise.all([page.waitForEvent('download'), page.click('#content [data-act="xlsx"] >> nth=0')]);
-  const w = XLSX.read(readFileSync(await d.path()));
-  assert.ok(XLSX.utils.sheet_to_json(w.Sheets[w.SheetNames[0]]).length >= 0);
+  const h1 = await page.textContent('#content h1');
+  assert.ok(h1 && h1.trim().length > 2, `${m} con título`);
+  assert.ok(!(await page.isVisible('text=Error al mostrar')), `${m} sin error`);
+  if (await page.locator('#content [data-act="xlsx"]').count()) {
+    const [d] = await Promise.all([page.waitForEvent('download'), page.click('#content [data-act="xlsx"] >> nth=0')]);
+    const w = XLSX.read(readFileSync(await d.path()));
+    assert.ok(w.SheetNames.length >= 1);
+    exportados++;
+  }
   await page.screenshot({ path: join(tmp, `${m}.png`) });
 }
-log('exportación en los 8 reportes');
+await go('modalidades');
+assert.match(await page.textContent('#content h1'), /Logística/);
+log('17 módulos sin error,', exportados, 'reportes exportados; la ruta antigua «modalidades» lleva a Logística');
+
+// 12b. Plan de acción: estado y responsable por tarea (se guardan en el navegador).
+await go('plan');
+const tk = await page.getAttribute('#content table.t tbody tr:first-child [data-f="estado"]', 'data-tk');
+await page.selectOption(`[data-tk="${tk}"][data-f="estado"]`, 'revision');
+await page.waitForTimeout(250);
+await page.fill(`[data-tk="${tk}"][data-f="responsable"]`, 'Equipo E2E');
+await page.dispatchEvent(`[data-tk="${tk}"][data-f="responsable"]`, 'change');
+await page.waitForTimeout(150);
+assert.equal(await page.inputValue(`[data-tk="${tk}"][data-f="estado"]`), 'revision');
+log('plan: estado y responsable de una tarea', tk);
+
+// 12c. Simulador FBF con el inventario cargado.
+await go('fbf');
+await page.click('#content .tabs button[data-tab="simulador"]');
+await page.waitForSelector('#simForm');
+await page.click('#simRun');
+await page.waitForTimeout(300);
+assert.ok(await page.locator('#content .kpi').count() >= 3);
+assert.ok(!(await page.isVisible('text=Error al mostrar')));
+await page.click('#content .tabs button[data-tab="estrategias"]');
+log('simulador FBF');
+
+// 12d. Archivo con columnas no reconocidas: mapeo manual, que se guarda.
+const cosFile = join(tmp, 'costos_raros.xlsx');
+const wbC = XLSX.utils.book_new();
+XLSX.utils.book_append_sheet(wbC, XLSX.utils.aoa_to_sheet([['Código interno', 'Valor neto'], ...ctx.list.slice(0, 20).map((s) => [s.sku, Math.round((s.ppProm || 10000) * 0.5)])]), 'Costos');
+writeFileSync(cosFile, XLSX.write(wbC, { type: 'buffer', bookType: 'xlsx' }));
+await go('carga');
+await page.click('.tabs button[data-tab="extras"]');
+const [fc2] = await Promise.all([page.waitForEvent('filechooser'), page.click('[data-up="costos"]')]);
+await fc2.setFiles(cosFile);
+await page.waitForSelector('#mapper', { timeout: 5000 });
+await page.selectOption('#mapper select[name="sku"]', 'Código interno');
+await page.selectOption('#mapper select[name="costo"]', 'Valor neto');
+await page.click('#mapOk');
+await page.waitForTimeout(700);
+assert.ok(!(await page.isVisible('#mapper')));
+const mapeos = await page.evaluate(() => JSON.parse(localStorage.getItem('mfi:mapeos') || '{}'));
+assert.equal(mapeos.costos?.sku, 'Código interno');
+await go('rentabilidad');
+assert.equal(await page.locator('#content .req').count(), 0, 'con costos la rentabilidad se calcula');
+assert.ok(await page.locator('#content .kpi').count() >= 3);
+log('mapeo manual de columnas guardado y rentabilidad con costos');
 
 // 13. Persistencia al recargar.
 await page.reload();
@@ -202,15 +256,51 @@ await page.waitForTimeout(800);
 await go('inicio');
 assert.equal(await kpiText('Ventas del período'), E.fmtMoney(ctx.T.m));
 assert.ok((await page.$$eval('#fCategoria option', (o) => o.map((x) => x.textContent))).includes('Prueba E2E'));
-log('datos, inventario y categorías persisten al recargar');
+await go('plan');
+await page.click('#content [data-st="revision"]');
+await page.waitForTimeout(200);
+assert.equal(await page.inputValue(`[data-tk="${tk}"][data-f="estado"]`), 'revision');
+assert.equal(await page.inputValue(`[data-tk="${tk}"][data-f="responsable"]`), 'Equipo E2E');
+log('datos, inventario, categorías, costos y plan persisten al recargar');
 
-// 14. Responsivo.
+// 14. Responsivo: sin desborde horizontal en 4 anchos; en móvil, menú y filtros plegables.
+const VISTAS_R = ['inicio', 'plan', 'productos', 'fbf', 'categorias', 'geografia', 'carga'];
+for (const w of [1440, 1024, 768, 390]) {
+  await page.setViewportSize({ width: w, height: 900 });
+  for (const m of VISTAS_R) {
+    await go(m);
+    const over = await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
+    assert.ok(over <= 2, `${m} a ${w}px sin desborde horizontal (${over}px)`);
+  }
+}
 await page.setViewportSize({ width: 390, height: 844 });
+await go('inicio');
+assert.ok(await page.isVisible('#menuBtn'));
+assert.ok(!(await page.isVisible('#nav a[href="#/fbf"]')), 'menú lateral oculto en móvil');
+await page.click('#menuBtn');
+await page.waitForTimeout(250);
+assert.ok(await page.isVisible('#nav a[href="#/fbf"]'));
+await page.click('#nav a[href="#/fbf"]');
+await page.waitForTimeout(350);
+assert.match(await page.textContent('#content h1'), /FBF/);
+assert.equal(await page.getAttribute('#menuBtn', 'aria-expanded'), 'false', 'el menú se cierra al navegar');
+await go('inicio');
+assert.ok(await page.isVisible('#filtBtn'));
+await page.click('#filtBtn');
+await page.waitForTimeout(250);
+assert.ok(await page.isVisible('#fCanal button[data-v="Sodimac"]'));
+await page.click('#fCanal button[data-v="Sodimac"]');
 await page.waitForTimeout(300);
-const overflow = await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
-assert.ok(overflow <= 2, `sin desborde horizontal en móvil (${overflow}px)`);
+assert.equal(await kpiText('Ventas del período'), E.fmtMoney(ctxSod.T.m));
+assert.ok(await page.isVisible('#filtCount'), 'contador de filtros activos');
+await page.keyboard.press('Escape');
+await page.waitForTimeout(200);
+assert.equal(await page.getAttribute('#filtBtn', 'aria-expanded'), 'false');
+await page.click('#filtBtn');
+await page.click('#fClear');
+await page.keyboard.press('Escape');
 await page.screenshot({ path: join(tmp, 'movil.png') });
-log('vista móvil sin desborde');
+log('sin desborde en 390/768/1024/1440; menú y filtros plegables en móvil');
 
 assert.deepEqual(errors, [], 'sin errores en consola');
 console.log(`\nTodo OK. Capturas en ${tmp}`);
