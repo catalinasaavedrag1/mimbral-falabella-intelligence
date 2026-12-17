@@ -1,0 +1,8 @@
+node_modules/
+data/
+dist/
+*.xlsx
+*.xls
+*.csv
+*.nmbtemplate
+.DS_Store
