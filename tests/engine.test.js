@@ -100,7 +100,7 @@ test('cancelaciones por motivo real y acción de stock confirmada', () => {
   assert.equal(rep.du, 1);
   assert.deepEqual(rep.porMotivo.map((m) => m.original).sort(), ['Delayed delivery', 'Devoluciones', 'Out of stock']);
   const d = ctx.S.get('444');
-  assert.ok(d.opps.some((o) => o.tipo === 'cancel_stock' && o.confirmada && o.filtro === 'revisar_stock'));
+  assert.ok(d.opps.some((o) => o.tipo === 'cancel_stock' && o.confirmada && o.filtros.includes('perdiendo')));
 });
 
 test('filtros por canal, modelo, modalidad, categoría y búsqueda', () => {

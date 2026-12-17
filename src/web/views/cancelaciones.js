@@ -1,12 +1,13 @@
-// 8. Cancelaciones y devoluciones: cuánto no se concretó, por qué (motivos reales del Excel) y qué SKU lo explican.
+// 13. Cancelaciones y devoluciones: cuánto no se concretó, por qué (motivos reales del Excel), qué SKU lo explican
+// y qué parte controla Mimbral (stock, atrasos, precio) frente a lo que requiere investigación.
 import { esc, fmtInt, fmtMoney, fmtPct, kpi, chips, info } from '../ui/dom.js';
 import { renderTable } from '../ui/table.js';
-import { cancelReport, MOTIVO_GRUPOS } from '../../engine/index.js';
-import { cSku, periodLine, sumFooter } from './common.js';
+import { cancelReport, cancelBySku, MOTIVO_GRUPOS, CONTROLABLE } from '../../engine/index.js';
+import { cSku, cProd, cTend, periodLine, sumFooter } from './common.js';
 
 export function render(app, el) {
   const c = app.ctx;
-  const vs = (app.vs.cancelaciones ||= { grupo: '', vista: 'sku' });
+  const vs = (app.vs.cancelaciones ||= { grupo: '', vista: 'control', ctrl: '' });
   const rep = cancelReport(c);
   const g = Object.fromEntries(rep.porGrupo.map((x) => [x.grupo, x]));
   let rows = rep.filas;
@@ -27,14 +28,17 @@ export function render(app, el) {
     </div>
     <div class="notice">El valor cancelado es la suma del precio pagado de las líneas canceladas: es venta que no se concretó, <b>no una pérdida contable</b> (no considera costos, reposición del stock ni recuperación de la venta).</div>
     ${chips([{ key: '', label: 'Todo', count: rep.filas.length }, { key: 'canceladas', label: 'Sólo cancelaciones', count: rep.filas.filter((r) => r.grupo !== 'devolucion').length }, ...Object.keys(MOTIVO_GRUPOS).map((k) => ({ key: k, label: MOTIVO_GRUPOS[k], count: rep.filas.filter((r) => r.grupo === k).length }))], vs.grupo, { label: 'Motivo', attr: 'data-g' })}
-    <div class="chips"><span class="lbl">Ver por</span>${[['sku', 'Producto'], ['motivo', 'Motivo registrado']].map(([k, l]) => `<button class="chip${vs.vista === k ? ' on' : ''}" data-v="${k}">${l}</button>`).join('')}</div>
+    <div class="chips"><span class="lbl">Ver por</span>${[['control', 'Producto: controlable o no'], ['sku', 'Producto y motivo'], ['motivo', 'Motivo registrado']].map(([k, l]) => `<button class="chip${vs.vista === k ? ' on' : ''}" data-v="${k}">${l}</button>`).join('')}</div>
     ${info('Agrupación de motivos', `<ul>
       <li>Se usan los motivos tal como vienen en «Motivo de cancelacion» (traducidos) y se agrupan: <b>Falta de stock</b> (Out of stock); <b>Atrasos</b> (Delayed delivery, Delayed dropoff); <b>Problemas de precio</b> (Price issue, Discount not applied, Installments issues); <b>Cancelación del cliente</b> (Customer regret, Cancelled by customer, Order information change, Customer refused delivery, No Show); <b>Problemas de entrega</b> (Undelivered, Returned/Returning to origin, Lost, Fulfillment issue); <b>Otros</b>: sin motivo o no reconocido.</li>
       <li>Una línea cuenta como cancelación por su <b>estado</b> («Canceladas»). Algunas líneas entregadas o enviadas traen un motivo residual: no se cuentan como canceladas.</li>
-      <li>Las devoluciones son el estado «Devoluciones»; el export no informa su motivo.</li></ul>`)}
+      <li>Las devoluciones son el estado «Devoluciones»; el export no informa su motivo.</li>
+      <li><b>Controlable por Mimbral</b>: falta de stock, atrasos de despacho y problemas de precio. <b>Requiere investigación</b>: cancelaciones del cliente, problemas de entrega del operador, devoluciones y motivos no informados. Un SKU es <b>recurrente</b> con ≥ ${c.reglas.cancelaciones.recurrente} pedidos cancelados.</li></ul>`)}
     <div id="tbl"></div>`;
 
-  if (vs.vista === 'sku') {
+  if (vs.vista === 'control') {
+    renderControl(app, el.querySelector('#tbl'), vs);
+  } else if (vs.vista === 'sku') {
     renderTable(el.querySelector('#tbl'), {
       id: 'cancelaciones', app, title: 'Productos con cancelaciones o devoluciones', exportName: 'cancelaciones', sheet: 'Cancelaciones', rows, key: (r) => `${r.sku}|${r.grupo}`,
       sort: { key: 'm', dir: 'desc' }, onRow: (r) => app.open(r.sku),
@@ -75,4 +79,40 @@ export function render(app, el) {
   }
   el.querySelectorAll('[data-g]').forEach((b) => b.addEventListener('click', () => { vs.grupo = b.dataset.g; app.render(); }));
   el.querySelectorAll('[data-v]').forEach((b) => b.addEventListener('click', () => { vs.vista = b.dataset.v; app.render(); }));
+}
+
+function renderControl(app, el, vs) {
+  const c = app.ctx;
+  let rows = cancelBySku(c, c.reglas);
+  if (vs.grupo === 'canceladas') rows = rows.filter((r) => r.u > 0);
+  else if (vs.grupo === 'devolucion') rows = rows.filter((r) => r.devU > 0);
+  else if (vs.grupo) rows = rows.filter((r) => r.grupos[vs.grupo]);
+  const ctrl = rows.filter((r) => r.controlable === 'Controlable por Mimbral'), inv = rows.filter((r) => r.controlable !== 'Controlable por Mimbral');
+  const sumM = (a) => a.reduce((x, r) => x + r.m, 0);
+  if (vs.ctrl === 'si') rows = ctrl; else if (vs.ctrl === 'no') rows = inv; else if (vs.ctrl === 'rec') rows = rows.filter((r) => r.recurrente);
+  el.innerHTML = `
+    ${chips([{ key: '', label: 'Todos', count: ctrl.length + inv.length }, { key: 'si', label: `Controlable por Mimbral · ${fmtMoney(sumM(ctrl))}`, count: ctrl.length }, { key: 'no', label: `Requiere investigación · ${fmtMoney(sumM(inv))}`, count: inv.length }, { key: 'rec', label: 'Recurrentes', count: [...ctrl, ...inv].filter((r) => r.recurrente).length }], vs.ctrl, { label: 'Responsable', attr: 'data-ctrl' })}
+    <div id="tCtrl"></div>`;
+  renderTable(el.querySelector('#tCtrl'), {
+    id: 'cancel_sku', app, title: 'Cancelaciones y devoluciones por SKU', exportName: 'cancelaciones_por_sku', rows, sort: { key: 'm', dir: 'desc' }, onRow: (r) => app.open(r.sku),
+    columns: [
+      cSku(), cProd(),
+      { key: 'ped', label: 'Pedidos cancelados', type: 'int', v: (r) => r.pedidos, html: (r) => `${fmtInt(r.pedidos)}${r.recurrente ? ' <span class="tag t-down">recurrente</span>' : ''}` },
+      { key: 'u', label: 'Unid. canceladas', type: 'int', v: (r) => r.u, sm: false },
+      { key: 'm', label: 'Valor cancelado', type: 'money', v: (r) => r.m },
+      { key: 'tasa', label: 'Tasa cancel.', type: 'pct', digits: 1, v: (r) => r.cancRate },
+      { key: 'grupo', label: 'Motivo principal', type: 'text', v: (r) => r.grupoLabel, sm: false },
+      { key: 'ctrl', label: 'Responsable', type: 'text', v: (r) => r.controlable, html: (r) => (r.controlable === 'Controlable por Mimbral' ? '<span class="tag conf">Controlable</span>' : '<span class="tag hip">Investigar</span>') },
+      { key: 'canal', label: 'Canal', type: 'text', v: (r) => r.canalTop, hidden: true },
+      { key: 'modelo', label: 'Modelo', type: 'text', v: (r) => r.modeloTop, hidden: true },
+      { key: 'tend', label: 'Cancel. ant. → act.', type: 'text', v: (r) => `${r.prev} → ${r.cur}`, sv: (r) => r.tendencia, title: 'Unidades canceladas en el período anterior y en el actual', sm: false },
+      { key: 'devU', label: 'Devoluciones u.', type: 'int', v: (r) => r.devU },
+      { key: 'devM', label: 'Valor devuelto', type: 'money', v: (r) => r.devM, hidden: true },
+      { key: 'devR', label: 'Tasa devolución', type: 'pct', digits: 1, v: (r) => r.devRate, hidden: true },
+      { ...cTend(), hidden: true },
+    ],
+    footer: sumFooter([['u', (r) => r.u], ['m', (r) => r.m, fmtMoney], ['devU', (r) => r.devU]]),
+  });
+  el.querySelectorAll('[data-ctrl]').forEach((b) => b.addEventListener('click', () => { vs.ctrl = b.dataset.ctrl; app.render(); }));
+  void esc; void fmtPct; void CONTROLABLE; void MOTIVO_GRUPOS;
 }

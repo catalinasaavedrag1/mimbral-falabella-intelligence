@@ -1,9 +1,9 @@
 // 4. Recuperación de ventas: comparación de períodos equivalentes por SKU.
-import { esc, fmtInt, fmtMoney, kpi, tabs, info, varHtml, moneyDiffHtml, dayLabel } from '../ui/dom.js';
+import { esc, fmtInt, fmtMoney, kpi, tabs, info, varHtml, moneyDiffHtml, dayLabel, recsHtml } from '../ui/dom.js';
 import { renderTable } from '../ui/table.js';
-import { dailyChart } from '../ui/chart.js';
+import { dailyChart, chartWidth } from '../ui/chart.js';
 import { REC_SEGMENTOS } from '../../engine/index.js';
-import { cSku, cSkuF, cProd, cCat, cPrio, periodNotices, sumFooter } from './common.js';
+import { cSku, cSkuF, cProd, cCat, cPrio, cTend, cSpark, periodNotices, sumFooter, serieOf } from './common.js';
 
 export function render(app, el) {
   const c = app.ctx;
@@ -34,20 +34,20 @@ export function render(app, el) {
       ${kpi('Dejaron de vender', fmtInt(n.dejo), 'sin ventas en el período actual', 'data-s="dejo"')}
     </div>
     ${periodNotices(c)}
-    <div id="serie">${dailyChart(c.serie, { W, width: Math.max(600, (document.getElementById('content')?.clientWidth || 1200) - 32), height: 130, atipicos: c.atipicos })}</div>
+    <div id="serie">${dailyChart(serieOf(c), { W, width: chartWidth(), height: 130, atipicos: c.atipicos })}</div>
     ${tabs([...segs.map((k) => ({ key: k, label: REC_SEGMENTOS[k], count: n[k] })), { key: '', label: 'Todos', count: all.length }], vs.seg, 'data-seg')}
     ${info('Definiciones y límites', `<ul>
       <li><b>Dejaron de vender</b>: ≥ ${P.minPrevias} u. en el período anterior y 0 en el actual. <b>Disminuyeron</b>: variación de unidades ≤ ${Math.round(P.caida * 100)} %.</li>
       <li><b>Caída en FBF / Dropshipping</b>: la misma regla aplicada sólo a ese modelo logístico.</li>
       <li><b>Aumentaron</b>: variación ≥ +${Math.round(P.alza * 100)} % y al menos ${P.minAlzaUnidades} u. más. <b>Demanda emergente</b>: 0 u. antes y ≥ ${P.minEmergente} u. ahora (puede ser reactivación).</li>
       <li><b>Días sin ventas</b> = días desde la última venta hasta ${dayLabel(c.hasta)}. No equivale a días sin stock.</li>
-      <li>La acción no atribuye la caída a precio, publicidad o inventario sin evidencia: sólo menciona cancelaciones por falta de stock o cambios de precio observados en el archivo.</li>
+      <li>La acción no atribuye la caída a precio, publicidad o inventario sin evidencia. <b>Causa confirmada</b>: está en los datos (cancelaciones por falta de stock, publicación inactiva según el archivo de publicaciones). <b>Hipótesis</b>: coincidencias (cambio de precio, otro canal sigue vendiendo) o causa no determinada; se valida antes de actuar.</li>
       <li>Los períodos son equivalentes (mismo número de días) y el actual termina en la fecha «hasta» del filtro.</li></ul>`)}
     <div id="tbl"></div>`;
 
   renderTable(el.querySelector('#tbl'), {
     id: 'recuperacion', app, title: vs.seg ? REC_SEGMENTOS[vs.seg] : 'Todos los cambios', exportName: `recuperacion_${vs.seg || 'todos'}`, sheet: 'Recuperación', rows,
-    sort: { key: 'dif', dir: positivo ? 'desc' : 'asc' }, onRow: (s) => app.open(s.sku),
+    sort: { key: 'dif', dir: positivo ? 'desc' : 'asc' }, onRow: (s) => app.open(s.sku), expand: (s) => recsHtml(s.opps),
     columns: [
       cSku(), cSkuF(), cProd(), cCat(),
       { key: 'prev', label: 'Venta anterior', type: 'money', v: (s) => s.prev.m, html: (s) => `${fmtMoney(s.prev.m)}<span class="sub">${fmtInt(s.prev.u)} u.</span>`, expLabel: 'Venta anterior $' },
@@ -55,15 +55,17 @@ export function render(app, el) {
       { key: 'cur', label: 'Venta actual', type: 'money', v: (s) => s.cur.m, html: (s) => `${fmtMoney(s.cur.m)}<span class="sub">${fmtInt(s.cur.u)} u.</span>`, expLabel: 'Venta actual $' },
       { key: 'curU', label: 'Unid. actual', type: 'int', v: (s) => s.cur.u, hidden: true },
       { key: 'var', label: 'Variación', type: 'var', v: (s) => s.var, title: 'Variación de unidades' },
-      { key: 'fbf', label: 'FBF ant. → act.', type: 'text', v: (s) => `${s.fbfPrev} → ${s.fbfCur}`, sv: (s) => s.fbfCur - s.fbfPrev },
-      { key: 'ds', label: 'Drop. ant. → act.', type: 'text', v: (s) => `${s.dsPrev} → ${s.dsCur}`, sv: (s) => s.dsCur - s.dsPrev },
+      { key: 'fbf', label: 'FBF ant. → act.', type: 'text', sm: false, v: (s) => `${s.fbfPrev} → ${s.fbfCur}`, sv: (s) => s.fbfCur - s.fbfPrev },
+      { key: 'ds', label: 'Drop. ant. → act.', type: 'text', sm: false, v: (s) => `${s.dsPrev} → ${s.dsCur}`, sv: (s) => s.dsCur - s.dsPrev },
       { key: 'dias', label: 'Días sin ventas', type: 'int', v: (s) => s.diasSinVenta },
       { key: 'dif', label: 'Diferencia $', type: 'money', v: (s) => s.dif, html: (s) => moneyDiffHtml(s.dif) },
       { key: 'precio', label: 'Precio ant. → act.', type: 'var', v: (s) => s.cambioPrecio, hidden: true, expLabel: 'Cambio de precio promedio' },
       { key: 'accion', label: 'Acción', type: 'text', v: (s) => s.recAct?.accion || '', cls: 'wrap', html: (s) => `${esc(s.recAct?.accion || '')}<span class="sub">${esc(s.recAct?.evidencia || '')}</span>` },
+      { key: 'causa', label: 'Causa', type: 'text', v: (s) => (s.recAct?.confirmada ? 'Confirmada en los datos' : 'Hipótesis por validar'), html: (s) => (positivo ? '<span class="muted">—</span>' : s.recAct?.confirmada ? '<span class="tag conf" title="La causa está en los datos (p. ej. cancelaciones por falta de stock o publicación inactiva)">Confirmada</span>' : '<span class="tag hip" title="Causa no demostrada: validar stock, publicación, precio y competencia">Hipótesis</span>'), sm: false },
+      cTend(), cSpark(),
       { key: 'evid', label: 'Evidencia', type: 'text', v: (s) => s.recAct?.evidencia || '', hidden: true },
       { key: 'segs', label: 'Segmentos', type: 'text', v: (s) => (s.rec || []).map((k) => REC_SEGMENTOS[k]).join(', '), hidden: true },
-      cPrio(),
+      cPrio(c.reglas),
     ],
     footer: sumFooter([['prev', (s) => s.prev.m, fmtMoney], ['cur', (s) => s.cur.m, fmtMoney], ['dif', (s) => s.dif, fmtMoney]]),
   });

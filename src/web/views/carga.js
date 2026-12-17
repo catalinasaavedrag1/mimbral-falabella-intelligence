@@ -1,124 +1,201 @@
-// 9. Carga de datos: nuevo Excel de pedidos, auditoría y conciliación, archivos complementarios,
-// parámetros de las reglas y fórmulas.
-import { esc, fmtInt, fmtMoney, fmtPct, kpi, tabs, toast, dayLabel } from '../ui/dom.js';
-import { EXTRA_TYPES, templateHeaders, DEFAULTS, CAMPO_LABEL, ESTADO_GRUPO_LABEL, estadoGrupo } from '../../engine/index.js';
+// 17. Carga de datos y configuración: pedidos, auditoría y conciliación, centro de datos (17 fuentes con mapeo
+// de columnas, vigencia y plantillas), reglas y pesos, reglas por categoría, fórmulas y limitaciones.
+import { esc, fmtInt, fmtMoney, kpi, tabs, toast, dayLabel, info } from '../ui/dom.js';
+import { EXTRA_TYPES, EXTRA_GRUPOS, templateHeaders, fieldLabel, staleness, DEFAULTS, CAT_RULE_KEYS, COMPONENTES, EJES, CAMPO_LABEL, ESTADO_GRUPO_LABEL, estadoGrupo } from '../../engine/index.js';
 
-const PARAMS = [
-  ['fbf', 'minUnidadesDs', 'FBF: unidades Dropshipping mínimas para proponer FBF'],
-  ['fbf', 'participacionBaja', 'FBF: participación bajo la cual aumentar (0-1)'],
-  ['fbf', 'caidaFbf', 'FBF: caída que sugiere reponer (ej. -0,5)'],
-  ['fbf', 'minPrevFbf', 'FBF: unidades previas mínimas para medir la caída'],
-  ['fbf', 'diasSinFbf', 'FBF: días sin venta FBF (con Dropshipping vendiendo)'],
-  ['fbf', 'rotacionBaja', 'FBF: rotación baja (u./día)'],
-  ['fbf', 'diasObjetivo', 'FBF: días de cobertura objetivo (con inventario)'],
-  ['fbf', 'coberturaMin', 'FBF: cobertura mínima antes de reponer (días)'],
-  ['recuperacion', 'minPrevias', 'Recuperación: unidades previas mínimas'],
-  ['recuperacion', 'caida', 'Recuperación: variación que es caída (ej. -0,3)'],
-  ['recuperacion', 'alza', 'Recuperación: variación que es alza (ej. 0,3)'],
-  ['recuperacion', 'minAlzaUnidades', 'Recuperación: unidades mínimas de alza'],
-  ['recuperacion', 'minEmergente', 'Recuperación: unidades para demanda emergente'],
-  ['recuperacion', 'cambioPrecio', 'Recuperación: cambio de precio que se informa'],
-  ['canales', 'minUnidades', 'Canales: unidades mínimas para comparar'],
-  ['canales', 'dominio', 'Canales: participación dominante (0-1)'],
-  ['canales', 'minExclusivo', 'Canales: unidades para «sólo en un canal»'],
-  ['canales', 'difPrecio', 'Canales: diferencia de precio a informar'],
-  ['canales', 'divergencia', 'Canales: crece en uno y cae en otro'],
-  ['cancelaciones', 'minCliente', 'Cancelaciones del cliente para revisar ficha'],
-  ['prioridad', 'alta', 'Puntaje mínimo prioridad alta'],
-  ['prioridad', 'media', 'Puntaje mínimo prioridad media'],
-];
+// Etiquetas de los parámetros editables (grupo → clave → texto).
+const GRUPOS = {
+  tendencias: ['Tendencias', {
+    crecimiento: 'Variación mínima para crecimiento (0,25 = 25 %)', aceleracion: 'Variación de 7 días para crecimiento acelerado', decrecimiento: 'Variación máxima para decrecimiento (negativa)', abrupta: 'Caída de 7 días que es abrupta (negativa)',
+    minUnidades: 'Unidades mínimas en el histórico para clasificar', minDias: 'Días con venta mínimos para clasificar', minVolumen: 'Unidades mínimas en alguno de los períodos', minDifUnidades: 'Diferencia mínima de unidades entre períodos',
+    minEmergente: 'Unidades en la última semana para demanda emergente', diasSinVenta: 'Días sin ventas para «sin ventas recientes»', irregular: 'Variabilidad (CV) desde la cual la demanda es irregular', excluirAtipicos: 'Excluir días atípicos de tendencias y pronóstico (1 = sí, 0 = no)', coberturaMin: 'Fracción mínima de días válidos por período (0-1)',
+  }],
+  pronostico: ['Pronóstico', { minUnidades: 'Unidades mínimas para validar métodos' }],
+  fbf: ['FBF', {
+    minUnidadesDs: 'A: unidades por Dropshipping para comenzar FBF', minFrecuencia: 'A: fracción mínima de días con venta', participacionBaja: 'B: participación FBF bajo la cual aumentar', participacionObjetivo: 'Parte de la demanda que atendería FBF al comenzar',
+    caidaFbf: 'C: caída de unidades FBF que sugiere reponer (negativa)', minPrevFbf: 'C: unidades FBF previas mínimas', diasSinFbf: 'C: días sin venta FBF con Dropshipping vendiendo', rotacionBaja: 'G/H: rotación FBF baja (u./día)',
+    hibridaMin: 'I: participación FBF mínima para híbrida', hibridaMax: 'I: participación FBF máxima para híbrida', diasObjetivo: 'Cobertura objetivo (días)', diasMax: 'Cobertura máxima antes de reducir (días)', coberturaMin: 'Cobertura bajo la cual reponer (días)',
+    leadTime: 'Tiempo de reposición (días)', frecuenciaEnvio: 'Frecuencia de envío (días)', diasSeguridad: 'Stock de seguridad (días)', diasReservaMimbral: 'Reserva para Dropshipping en Mimbral (días)',
+  }],
+  recuperacion: ['Recuperación de ventas', { minPrevias: 'Unidades previas mínimas', caida: 'Variación que es caída (negativa)', alza: 'Variación que es alza', minAlzaUnidades: 'Unidades mínimas de alza', minEmergente: 'Unidades para demanda emergente', cambioPrecio: 'Cambio de precio que se informa' }],
+  canales: ['Canales', { minUnidades: 'Unidades mínimas para comparar', dominio: 'Participación dominante (0-1)', minExclusivo: 'Unidades para «sólo en un canal»', difPrecio: 'Diferencia de precio que se informa', divergencia: 'Crece en uno y cae en otro (fracción)' }],
+  cancelaciones: ['Cancelaciones', { minCliente: 'Cancelaciones del cliente para revisar ficha (u.)', recurrente: 'Pedidos cancelados para «recurrente»' }],
+  precios: ['Precios', { margenAlerta: 'Alerta de margen bajo (0,2 = 20 %)', margenMin: 'Margen mínimo del precio mínimo rentable', margenObjetivo: 'Margen sobre el cual no se propone subir', difCompetencia: 'Diferencia con la competencia que se informa' }],
+  publicidad: ['Publicidad', { roasMin: 'ROAS mínimo' }],
+  rentabilidad: ['Rentabilidad', { costoCapitalMensual: 'Costo de capital mensual del inventario' }],
+  prioridad: ['Prioridad', { alta: 'Puntaje mínimo prioridad alta', media: 'Puntaje mínimo prioridad media' }],
+};
 
 export function render(app, el) {
   const vs = (app.vs.carga ||= { tab: 'pedidos' });
-  const a = app.audit;
+  if (app.pendingMap) vs.tab = 'extras';
+  const st = staleness(app.extras);
+  const vencidas = Object.values(st).filter((x) => x.vencida).length;
   el.innerHTML = `
-    <div class="head"><h1>Carga de datos</h1><span class="per">${app.rows.length ? `${esc(app.origen)} · ${fmtInt(app.rows.length)} líneas` : 'Sin datos'}</span></div>
-    ${tabs([{ key: 'pedidos', label: 'Pedidos' }, { key: 'auditoria', label: 'Auditoría y conciliación' }, { key: 'extras', label: 'Archivos complementarios', count: Object.keys(app.extras).length }, { key: 'params', label: 'Parámetros' }, { key: 'formulas', label: 'Fórmulas y limitaciones' }], vs.tab, 'data-tab')}
+    <div class="head"><h1>Carga de datos y configuración</h1><span class="per">${app.rows.length ? `${esc(app.origen)} · ${fmtInt(app.rows.length)} líneas` : 'Sin datos'}</span></div>
+    ${tabs([{ key: 'pedidos', label: 'Pedidos' }, { key: 'auditoria', label: 'Auditoría y conciliación' }, { key: 'extras', label: 'Centro de datos', count: `${Object.keys(app.extras).length}/${Object.keys(EXTRA_TYPES).length}${vencidas ? ` · ${vencidas} vencidas` : ''}` }, { key: 'params', label: 'Reglas y pesos' }, { key: 'cat', label: 'Reglas por categoría', count: Object.keys(app.ctx?.reglas.porCategoria || {}).length || undefined }, { key: 'formulas', label: 'Fórmulas y limitaciones' }], vs.tab, 'data-tab')}
     <div id="body"></div>`;
   const body = el.querySelector('#body');
   el.querySelectorAll('[data-tab]').forEach((b) => b.addEventListener('click', () => { vs.tab = b.dataset.tab; app.render(); }));
+  if (vs.tab === 'pedidos') renderPedidos(app, body, vs);
+  else if (vs.tab === 'auditoria') body.innerHTML = app.audit ? auditHtml(app, app.audit) : '<div class="empty">Carga un archivo de pedidos.</div>';
+  else if (vs.tab === 'extras') renderExtras(app, body, st);
+  else if (vs.tab === 'params') renderParams(app, body);
+  else if (vs.tab === 'cat') renderCatRules(app, body);
+  else body.innerHTML = formulasHtml(app);
+}
 
-  if (vs.tab === 'pedidos') {
-    body.innerHTML = `
-      <div class="drop" id="drop"><b>Arrastra aquí el Excel de pedidos</b> o haz clic para elegirlo<br><span class="small muted">Export de pedidos de Falabella Seller Center (.xlsx, .xls o .csv) con columnas como «SKU del vendedor», «Fecha de creacion», «Estado», «Precio pagado», «Tipo de envio».</span></div>
-      <input type="file" id="file" accept=".xlsx,.xls,.csv,.xlsm" hidden>
-      <div class="chips" style="margin-top:8px"><span class="lbl">Al cargar</span>
-        <label class="chip${(vs.modo || 'reemplazar') === 'reemplazar' ? ' on' : ''}"><input type="radio" name="modo" value="reemplazar" hidden ${(vs.modo || 'reemplazar') === 'reemplazar' ? 'checked' : ''}>Reemplazar los datos actuales</label>
-        <label class="chip${vs.modo === 'combinar' ? ' on' : ''}"><input type="radio" name="modo" value="combinar" hidden ${vs.modo === 'combinar' ? 'checked' : ''}>Combinar (por Item id gana el archivo nuevo)</label>
+function renderPedidos(app, body, vs) {
+  const a = app.audit;
+  body.innerHTML = `
+    <div class="drop" id="drop" tabindex="0" role="button" aria-label="Elegir el Excel de pedidos"><b>Arrastra aquí el Excel de pedidos</b> o haz clic para elegirlo<br><span class="small muted">Export de pedidos de Falabella Seller Center (.xlsx, .xls o .csv) con columnas como «SKU del vendedor», «Fecha de creacion», «Estado», «Precio pagado», «Tipo de envio».</span></div>
+    <input type="file" id="file" accept=".xlsx,.xls,.csv,.xlsm" hidden>
+    <div class="chips" style="margin-top:8px"><span class="lbl">Al cargar</span>
+      <label class="chip${(vs.modo || 'reemplazar') === 'reemplazar' ? ' on' : ''}"><input type="radio" name="modo" value="reemplazar" hidden ${(vs.modo || 'reemplazar') === 'reemplazar' ? 'checked' : ''}>Reemplazar los datos actuales</label>
+      <label class="chip${vs.modo === 'combinar' ? ' on' : ''}"><input type="radio" name="modo" value="combinar" hidden ${vs.modo === 'combinar' ? 'checked' : ''}>Combinar (por Item id gana el archivo nuevo)</label>
+    </div>
+    ${app.lastError ? `<div class="notice warn">Último error: ${esc(app.lastError)}</div>` : ''}
+    <div class="notice info">El archivo se procesa en este navegador y se guarda sólo aquí (IndexedDB). Al leerlo se descartan nombres, RUT, direcciones, teléfonos, correos y códigos de seguimiento de los clientes: la app nunca los guarda ni los muestra.</div>
+    ${app.rows.length ? `
+      <div class="kpis k4">
+        ${kpi('Líneas válidas', fmtInt(app.rows.length), `${fmtInt(a?.skus || 0)} SKU · ${fmtInt(a?.ordenes || 0)} órdenes`)}
+        ${kpi('Período', a?.rango ? `${dayLabel(a.rango.desde)} → ${dayLabel(a.rango.hasta)}` : '—', a?.rango ? `${a.rango.dias} días` : '')}
+        ${kpi('Precio pagado total', fmtMoney(a?.totales?.precioPagado), 'todas las líneas y estados')}
+        ${kpi('Archivo(s)', fmtInt(app.archivos.length), esc(app.archivos.map((x) => `${x.nombre} (${new Date(x.fecha).toLocaleDateString('es-CL')})`).join(' + ')))}
       </div>
-      ${app.lastError ? `<div class="notice warn">Último error: ${esc(app.lastError)}</div>` : ''}
-      <div class="notice info">El archivo se procesa en este navegador y se guarda sólo aquí (IndexedDB). Al leerlo se descartan nombres, RUT, direcciones, teléfonos, correos y códigos de seguimiento de los clientes: la app nunca los guarda ni los muestra.</div>
-      ${app.rows.length ? `
-        <div class="kpis k4">
-          ${kpi('Líneas válidas', fmtInt(app.rows.length), `${fmtInt(a?.skus || 0)} SKU · ${fmtInt(a?.ordenes || 0)} órdenes`)}
-          ${kpi('Período', a?.rango ? `${dayLabel(a.rango.desde)} → ${dayLabel(a.rango.hasta)}` : '—', a?.rango ? `${a.rango.dias} días` : '')}
-          ${kpi('Precio pagado total', fmtMoney(a?.totales?.precioPagado), 'todas las líneas y estados')}
-          ${kpi('Archivo(s)', fmtInt(app.archivos.length), esc(app.archivos.map((x) => x.nombre).join(' + ')))}
-        </div>
-        <div class="chips">
-          <button class="btn" id="goAudit">Ver auditoría y conciliación</button>
-          ${app.origen.includes('navegador') ? `<button class="btn" id="clearData">${app.embedded() ? 'Volver a los datos incluidos en el archivo' : 'Borrar datos de este navegador'}</button>` : ''}
-        </div>` : ''}`;
-    const file = body.querySelector('#file'), drop = body.querySelector('#drop');
-    const modo = () => body.querySelector('input[name=modo]:checked')?.value || 'reemplazar';
-    body.querySelectorAll('input[name=modo]').forEach((r) => r.addEventListener('change', () => { vs.modo = r.value; app.render(); }));
-    drop.addEventListener('click', () => file.click());
-    drop.addEventListener('dragover', (e) => { e.preventDefault(); drop.classList.add('over'); });
-    drop.addEventListener('dragleave', () => drop.classList.remove('over'));
-    drop.addEventListener('drop', async (e) => { e.preventDefault(); drop.classList.remove('over'); const f = e.dataTransfer.files[0]; if (f && await app.loadOrders(f, modo())) { app.lastError = null; vs.tab = 'auditoria'; app.render(); } });
-    file.addEventListener('change', async () => { const f = file.files[0]; if (f && await app.loadOrders(f, modo())) { app.lastError = null; vs.tab = 'auditoria'; app.render(); } file.value = ''; });
-    body.querySelector('#goAudit')?.addEventListener('click', () => { vs.tab = 'auditoria'; app.render(); });
-    body.querySelector('#clearData')?.addEventListener('click', () => app.clearBrowserData());
-  } else if (vs.tab === 'auditoria') {
-    body.innerHTML = a ? auditHtml(app, a) : '<div class="empty">Carga un archivo de pedidos.</div>';
-  } else if (vs.tab === 'extras') {
-    const c = app.ctx;
-    body.innerHTML = `
-      <div class="notice">Opcionales. Se cruzan con los pedidos por <b>SKU del vendedor</b> (o por SKU de Falabella si no viene). Con ellos se habilitan reposición, cobertura, precios, publicidad y rentabilidad. Descarga la plantilla para ver las columnas esperadas; los nombres de columna admiten variantes.</div>
-      <div class="extras">${Object.entries(EXTRA_TYPES).map(([k, t]) => {
-        const e = app.extras[k];
-        const cr = c?.ex?.cargados?.[k];
-        return `<div class="extra"><div class="h"><b>${esc(t.label)}</b>${e ? '<span class="tag conf">cargado</span>' : ''}</div>
-          <div class="u">${esc(t.uso)}</div>
-          <div class="st${e ? ' ok' : ''}">${e ? `${esc(e.archivo)} · ${fmtInt(Object.keys(e.registros).length)} SKU${cr ? ` · ${fmtInt(cr.cruzados)} cruzados con pedidos` : ''}` : 'Sin archivo'}</div>
-          <div class="acts"><button class="btn sm" data-up="${k}">${e ? 'Reemplazar' : 'Cargar'}</button><button class="btn sm" data-tpl="${k}">Plantilla</button>${e ? `<button class="btn link sm" data-rm="${k}">Quitar</button>` : ''}</div></div>`;
-      }).join('')}</div>
-      <input type="file" id="xfile" accept=".xlsx,.xls,.csv" hidden>`;
-    const xf = body.querySelector('#xfile');
-    let tipo = null;
-    body.querySelectorAll('[data-up]').forEach((b) => b.addEventListener('click', () => { tipo = b.dataset.up; xf.click(); }));
-    xf.addEventListener('change', async () => { const f = xf.files[0]; if (f && tipo) await app.loadExtra(tipo, f); xf.value = ''; });
-    body.querySelectorAll('[data-rm]').forEach((b) => b.addEventListener('click', () => app.removeExtra(b.dataset.rm)));
-    body.querySelectorAll('[data-tpl]').forEach((b) => b.addEventListener('click', () => {
-      const XLSX = globalThis.XLSX;
-      const wb = XLSX.utils.book_new();
-      const ws = XLSX.utils.aoa_to_sheet([templateHeaders(b.dataset.tpl)]);
-      XLSX.utils.book_append_sheet(wb, ws, 'Plantilla');
-      XLSX.writeFile(wb, `plantilla_${b.dataset.tpl}.xlsx`);
-    }));
-  } else if (vs.tab === 'params') {
-    const r = app.ctx?.reglas || DEFAULTS;
-    body.innerHTML = `
-      <div class="notice">Umbrales de las reglas. Sólo deciden cuándo un hecho del Excel se marca como oportunidad; no cambian los datos. Se guardan en este navegador.</div>
-      <form id="pform" class="params">${PARAMS.map(([g, k, l]) => `<label>${esc(l)}<input class="ctl" name="${g}.${k}" value="${r[g][k]}" inputmode="decimal"></label>`).join('')}
-        <label>Día atípico: múltiplo de la mediana diaria<input class="ctl" name="atipico" value="${r.atipico}" inputmode="decimal"></label>
-      </form>
-      <div class="chips" style="margin-top:8px"><button class="btn primary" id="psave">Guardar y recalcular</button><button class="btn" id="preset">Restablecer valores por defecto</button></div>`;
-    body.querySelector('#psave').addEventListener('click', () => {
-      const out = {};
-      for (const inp of body.querySelectorAll('#pform input')) {
-        const v = Number(String(inp.value).replace(',', '.'));
-        if (!Number.isFinite(v)) { toast(`Valor inválido: ${inp.name}`); return; }
-        const [g, k] = inp.name.split('.');
-        if (k) (out[g] ||= {})[k] = v; else out[g] = v;
-      }
-      app.saveRules(out);
-      toast('Parámetros guardados');
+      <div class="chips">
+        <button class="btn" id="goAudit">Ver auditoría y conciliación</button>
+        ${app.origen.includes('navegador') ? `<button class="btn" id="clearData">${app.embedded() ? 'Volver a los datos incluidos en el archivo' : 'Borrar datos de este navegador'}</button>` : ''}
+      </div>` : ''}`;
+  const file = body.querySelector('#file'), drop = body.querySelector('#drop');
+  const modo = () => body.querySelector('input[name=modo]:checked')?.value || 'reemplazar';
+  const done = async (f) => { if (f && await app.loadOrders(f, modo())) { app.lastError = null; vs.tab = 'auditoria'; app.render(); } };
+  body.querySelectorAll('input[name=modo]').forEach((r) => r.addEventListener('change', () => { vs.modo = r.value; app.render(); }));
+  drop.addEventListener('click', () => file.click());
+  drop.addEventListener('keydown', (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); file.click(); } });
+  drop.addEventListener('dragover', (e) => { e.preventDefault(); drop.classList.add('over'); });
+  drop.addEventListener('dragleave', () => drop.classList.remove('over'));
+  drop.addEventListener('drop', async (e) => { e.preventDefault(); drop.classList.remove('over'); await done(e.dataTransfer.files[0]); });
+  file.addEventListener('change', async () => { await done(file.files[0]); file.value = ''; });
+  body.querySelector('#goAudit')?.addEventListener('click', () => { vs.tab = 'auditoria'; app.render(); });
+  body.querySelector('#clearData')?.addEventListener('click', () => app.clearBrowserData());
+}
+
+// ---------------- Centro de datos ----------------
+function renderExtras(app, body, st) {
+  const c = app.ctx;
+  const pm = app.pendingMap;
+  const card = (k, t) => {
+    const e = app.extras[k];
+    const cr = c?.ex?.cargados?.[k];
+    const s = st[k];
+    const n = e ? (e.filas ? e.filas.length : Object.keys(e.registros || {}).length) : 0;
+    return `<div class="extra"><div class="h"><b>${esc(t.label)}</b>${e ? (s?.vencida ? '<span class="tag hip">desactualizado</span>' : '<span class="tag conf">cargado</span>') : ''}</div>
+      <div class="u">${esc(t.uso)} · vigencia sugerida ${t.vigencia} días</div>
+      <div class="st${e ? (s?.vencida ? ' old' : ' ok') : ''}">${e ? `${esc(e.archivo)} · ${new Date(e.fecha).toLocaleDateString('es-CL')} (hace ${s?.dias ?? 0} días) · ${fmtInt(n)} ${e.filas ? 'filas' : 'registros'}${cr && !t.sinSku ? ` · ${fmtInt(cr.cruzados)} cruzados con pedidos` : ''}` : 'Sin archivo'}</div>
+      ${e?.mapeo ? `<div class="small muted" style="margin-bottom:6px">Columnas: ${Object.entries(e.mapeo).map(([f, h]) => `${esc(fieldLabel(k, f))} ← «${esc(h)}»`).join(' · ')}${e.sinSku ? ` · ${fmtInt(e.sinSku)} filas sin SKU omitidas` : ''}</div>` : ''}
+      <div class="acts"><button class="btn sm" data-up="${k}">${e ? 'Reemplazar' : 'Cargar'}</button><button class="btn sm" data-tpl="${k}">Plantilla</button>${e ? `<button class="btn link sm" data-rm="${k}">Quitar</button>` : ''}${app.mapeos[k] ? `<button class="btn link sm" data-forget="${k}" title="Las próximas cargas vuelven a reconocer columnas automáticamente">Olvidar mapeo</button>` : ''}</div></div>`;
+  };
+  body.innerHTML = `
+    ${pm ? mapperHtml(pm) : ''}
+    <div class="notice">Fuentes opcionales que se cruzan con los pedidos por <b>SKU del vendedor</b> (o SKU de Falabella). Cada una habilita recomendaciones concretas; sin ellas, las recomendaciones que dependen de esos datos quedan como «candidato». Descarga la plantilla para ver las columnas; los nombres admiten variantes y, si no se reconocen, puedes elegirlas a mano (el mapeo se recuerda).</div>
+    ${EXTRA_GRUPOS.map((g) => `<div class="sec-t"><h2>${esc(g)}</h2></div><div class="extras">${Object.entries(EXTRA_TYPES).filter(([, t]) => t.grupo === g).map(([k, t]) => card(k, t)).join('')}</div>`).join('')}
+    <input type="file" id="xfile" accept=".xlsx,.xls,.csv" hidden>`;
+  const xf = body.querySelector('#xfile');
+  let tipo = null;
+  body.querySelectorAll('[data-up]').forEach((b) => b.addEventListener('click', () => { tipo = b.dataset.up; xf.click(); }));
+  xf.addEventListener('change', async () => { const f = xf.files[0]; if (f && tipo) await app.loadExtra(tipo, f); xf.value = ''; });
+  body.querySelectorAll('[data-rm]').forEach((b) => b.addEventListener('click', () => app.removeExtra(b.dataset.rm)));
+  body.querySelectorAll('[data-forget]').forEach((b) => b.addEventListener('click', () => app.forgetMapping(b.dataset.forget)));
+  body.querySelectorAll('[data-tpl]').forEach((b) => b.addEventListener('click', () => {
+    const XLSX = globalThis.XLSX;
+    const wb = XLSX.utils.book_new();
+    XLSX.utils.book_append_sheet(wb, XLSX.utils.aoa_to_sheet([templateHeaders(b.dataset.tpl)]), 'Plantilla');
+    const t = EXTRA_TYPES[b.dataset.tpl];
+    XLSX.utils.book_append_sheet(wb, XLSX.utils.aoa_to_sheet([['Fuente', t.label], ['Uso', t.uso], ['Vigencia sugerida (días)', t.vigencia], ['Clave', t.sinSku ? 'Sin SKU (por fecha)' : 'SKU del vendedor o SKU de Falabella'], [], ['Columna', 'Nombres aceptados'], ...Object.entries(t.cols).map(([f, al]) => [fieldLabel(b.dataset.tpl, f), al.join(', ')])]), 'Instrucciones');
+    XLSX.writeFile(wb, `plantilla_${b.dataset.tpl}.xlsx`);
+  }));
+  if (pm) {
+    body.querySelector('#mapCancel').addEventListener('click', () => { app.pendingMap = null; app.render(); });
+    body.querySelector('#mapOk').addEventListener('click', async () => {
+      const mapeo = {};
+      for (const s of body.querySelectorAll('#mapper select')) if (s.value) mapeo[s.name] = s.value;
+      await app.loadExtra(pm.tipo, pm.file, mapeo);
     });
-    body.querySelector('#preset').addEventListener('click', () => { app.saveRules({}); toast('Parámetros restablecidos'); });
-  } else {
-    body.innerHTML = formulasHtml(app);
   }
+}
+
+function mapperHtml(pm) {
+  const t = EXTRA_TYPES[pm.tipo];
+  const req = new Set([...(t.req || []), ...(t.reqAny || []).flat()]);
+  return `<div class="mapper" id="mapper"><b>Elige las columnas de «${esc(t.label)}»</b> <span class="small muted">(${esc(pm.file.name)})</span>
+    <div class="small" style="margin-top:3px">${esc(pm.msg)} Indica qué columna del archivo corresponde a cada dato; el mapeo se guarda para las próximas cargas de esta fuente.</div>
+    <div class="grid">${Object.keys(t.cols).map((f) => `<label>${esc(fieldLabel(pm.tipo, f))}${req.has(f) || (!t.sinSku && (f === 'sku')) ? ' *' : ''}<select class="ctl" name="${f}"><option value="">—</option>${pm.headers.map((h) => `<option>${esc(h)}</option>`).join('')}</select></label>`).join('')}</div>
+    <div class="small muted">* Obligatorio (SKU del vendedor o SKU de Falabella${t.req?.length ? `, y ${t.req.map((f) => fieldLabel(pm.tipo, f)).join(', ')}` : ''}).</div>
+    <div class="chips" style="margin-top:6px"><button class="btn primary" id="mapOk">Cargar con estas columnas</button><button class="btn link" id="mapCancel">Cancelar</button></div></div>`;
+}
+
+// ---------------- Reglas y pesos ----------------
+function renderParams(app, body) {
+  const r = app.ctx?.reglas || DEFAULTS;
+  const fld = (name, label, v) => `<label>${esc(label)}<input class="ctl" name="${name}" value="${v}" inputmode="decimal"></label>`;
+  body.innerHTML = `
+    <div class="notice">Los umbrales sólo deciden cuándo un hecho de los datos se convierte en recomendación y cuánto pesa cada variable; no cambian los datos. Se guardan en este navegador. Fracciones: 0,25 = 25 %.</div>
+    <form id="pform" onsubmit="return false">
+      ${Object.entries(GRUPOS).map(([g, [titulo, campos]]) => `<h3 class="sec-t">${esc(titulo)}</h3><div class="params">${Object.entries(campos).map(([k, l]) => fld(`${g}.${k}`, l, r[g][k])).join('')}${g === 'prioridad' ? fld('atipico', 'Día atípico: múltiplo de la mediana diaria', r.atipico) : ''}</div>`).join('')}
+      <h3 class="sec-t">Pesos de los puntajes</h3>
+      ${info('Cómo se usan los pesos', 'Cada eje es un promedio ponderado de sus componentes (0–1) con datos; un componente sin datos no cuenta como cero. Un peso 0 lo desactiva. Los pesos no necesitan sumar 100.')}
+      ${Object.entries(r.pesos).map(([eje, comps]) => `<div class="small" style="margin:6px 0 2px"><b>${esc(EJES[eje] || eje)}</b></div><div class="params">${Object.entries(comps).map(([k, w]) => fld(`pesos.${eje}.${k}`, COMPONENTES[k] || k, w)).join('')}</div>`).join('')}
+    </form>
+    <div class="chips" style="margin-top:10px"><button class="btn primary" id="psave">Guardar y recalcular</button><button class="btn" id="preset">Restablecer valores por defecto</button><button class="btn" id="pexport">Exportar reglas</button></div>`;
+  body.querySelector('#psave').addEventListener('click', () => {
+    const out = {};
+    for (const inp of body.querySelectorAll('#pform input')) {
+      const v = Number(String(inp.value).trim().replace(',', '.'));
+      if (!Number.isFinite(v)) { toast(`Valor inválido: ${inp.closest('label').textContent.trim()}`); inp.focus(); return; }
+      const path = inp.name.split('.');
+      let o = out;
+      for (let i = 0; i < path.length - 1; i++) o = o[path[i]] ||= {};
+      o[path[path.length - 1]] = v;
+    }
+    app.saveRules({ ...out, porCategoria: app.reglas.porCategoria || {} });
+    toast('Reglas guardadas');
+  });
+  body.querySelector('#preset').addEventListener('click', () => { if (confirm('¿Restablecer todas las reglas y pesos? Las reglas por categoría se conservan.')) { app.saveRules({ porCategoria: app.reglas.porCategoria || {} }); toast('Reglas restablecidas'); } });
+  body.querySelector('#pexport').addEventListener('click', () => {
+    const XLSX = globalThis.XLSX, aoa = [['Grupo', 'Parámetro', 'Valor', 'Por defecto']];
+    for (const [g, [titulo, campos]] of Object.entries(GRUPOS)) for (const [k, l] of Object.entries(campos)) aoa.push([titulo, l, r[g][k], DEFAULTS[g][k]]);
+    for (const [eje, comps] of Object.entries(r.pesos)) for (const [k, w] of Object.entries(comps)) aoa.push([`Pesos · ${EJES[eje]}`, COMPONENTES[k] || k, w, DEFAULTS.pesos[eje][k]]);
+    for (const [cat, o] of Object.entries(r.porCategoria || {})) for (const [k, v] of Object.entries(o)) aoa.push([`Categoría · ${cat}`, CAT_RULE_KEYS[k], v, '']);
+    const wb = XLSX.utils.book_new(); XLSX.utils.book_append_sheet(wb, XLSX.utils.aoa_to_sheet(aoa), 'Reglas'); XLSX.writeFile(wb, 'MFI_reglas.xlsx');
+  });
+}
+
+// ---------------- Reglas por categoría ----------------
+function renderCatRules(app, body) {
+  const c = app.ctx;
+  if (!c) { body.innerHTML = '<div class="empty">Carga un archivo de pedidos para ver sus categorías.</div>'; return; }
+  const r = c.reglas, pc = r.porCategoria || {};
+  const global = { ...r.fbf, margenMin: r.precios.margenMin };
+  body.innerHTML = `
+    <div class="notice">Excepciones por categoría para FBF y precios (por ejemplo, cobertura más corta en productos de temporada). Deja vacío para usar el valor general (en gris).</div>
+    <div class="tbl-wrap"><div class="tbl-scroll"><table class="t" id="catRules"><thead><tr><th class="nosort">Categoría</th>${Object.values(CAT_RULE_KEYS).map((l) => `<th class="num nosort">${esc(l)}</th>`).join('')}</tr></thead><tbody>
+      ${c.categorias.map((cat) => `<tr><td>${esc(cat)}</td>${Object.keys(CAT_RULE_KEYS).map((k) => `<td class="num"><input class="ctl sm" style="width:70px" data-cat="${esc(cat)}" data-k="${k}" value="${pc[cat]?.[k] ?? ''}" placeholder="${global[k]}" inputmode="decimal" aria-label="${esc(cat)}: ${esc(CAT_RULE_KEYS[k])}"></td>`).join('')}</tr>`).join('')}
+    </tbody></table></div></div>
+    <div class="chips" style="margin-top:8px"><button class="btn primary" id="csave">Guardar y recalcular</button>${Object.keys(pc).length ? '<button class="btn link" id="cclear">Quitar todas las excepciones</button>' : ''}</div>`;
+  body.querySelector('#csave').addEventListener('click', () => {
+    const out = {};
+    for (const inp of body.querySelectorAll('#catRules input')) {
+      const v = String(inp.value).trim().replace(',', '.');
+      if (v === '') continue;
+      const n = Number(v);
+      if (!Number.isFinite(n)) { toast(`Valor inválido en ${inp.dataset.cat}`); inp.focus(); return; }
+      (out[inp.dataset.cat] ||= {})[inp.dataset.k] = n;
+    }
+    app.saveRules({ ...app.reglas, porCategoria: out });
+    toast(`Reglas por categoría guardadas (${Object.keys(out).length})`);
+  });
+  body.querySelector('#cclear')?.addEventListener('click', () => { app.saveRules({ ...app.reglas, porCategoria: {} }); toast('Excepciones por categoría borradas'); });
 }
 
 function auditHtml(app, a) {
@@ -130,13 +207,13 @@ function auditHtml(app, a) {
   const neta = (grupoSum.entregada?.m || 0) + (grupoSum.en_proceso?.m || 0);
   const c = app.ctx;
   const cuadra = c ? Math.round(c.T.m) === Math.round(neta) && !Object.keys(app.ui.filtros).length && c.base === 'neta' : null;
-  const tbl = (head, rows) => `<table class="mini"><thead><tr>${head.map((h, i) => `<th class="${i ? 'num' : ''}">${h}</th>`).join('')}</tr></thead><tbody>${rows.map((r) => `<tr>${r.map((x, i) => `<td class="${i ? 'num' : ''}">${x}</td>`).join('')}</tr>`).join('')}</tbody></table>`;
+  const tbl = (head, rows) => `<div class="tbl-scroll"><table class="mini"><thead><tr>${head.map((h, i) => `<th class="${i ? 'num' : ''}">${h}</th>`).join('')}</tr></thead><tbody>${rows.map((r) => `<tr>${r.map((x, i) => `<td class="${i ? 'num' : ''}">${x}</td>`).join('')}</tr>`).join('')}</tbody></table></div>`;
   const cnt = (o) => Object.entries(o).sort((x, y) => y[1] - x[1]).map(([k, n]) => [esc(k), fmtInt(n)]);
   return `
     <div class="grid2">
       <section>
         <h2 style="margin-bottom:6px">Conciliación con el Excel</h2>
-        ${tbl(['Estado en el Excel', 'Grupo', 'Líneas', 'Precio pagado'], [...estados.map(([e, n]) => [esc(e), ESTADO_GRUPO_LABEL[estadoGrupo(e)], fmtInt(n), fmtMoney(a.montos.estado[e])]), ['<b>Total</b>', '', `<b>${fmtInt(totLineas)}</b>`, `<b>${fmtMoney(totMonto)}</b>`]].map((r) => [r[0], r[1], r[2], r[3]]))}
+        ${tbl(['Estado en el Excel', 'Grupo', 'Líneas', 'Precio pagado'], [...estados.map(([e, n]) => [esc(e), ESTADO_GRUPO_LABEL[estadoGrupo(e)], fmtInt(n), fmtMoney(a.montos.estado[e])]), ['<b>Total</b>', '', `<b>${fmtInt(totLineas)}</b>`, `<b>${fmtMoney(totMonto)}</b>`]])}
         <div style="margin-top:6px">${tbl(['Base', 'Líneas', 'Monto'], [
           ['Venta neta (entregadas + en proceso)', fmtInt((grupoSum.entregada?.n || 0) + (grupoSum.en_proceso?.n || 0)), fmtMoney(neta)],
           ['Sólo entregadas', fmtInt(grupoSum.entregada?.n || 0), fmtMoney(grupoSum.entregada?.m || 0)],
@@ -159,6 +236,7 @@ function auditHtml(app, a) {
           ['Descartadas sin SKU · sin fecha · sin precio', `${a.descartadas.sinSku} · ${a.descartadas.sinFecha} · ${a.descartadas.sinPrecio}`],
           ['SKU distintos · con cero inicial (conservado)', `${fmtInt(a.skus)} · ${fmtInt(a.skuConCero)}`],
           ['Primer pedido · último pedido', a.rango ? `${dayLabel(a.rango.desde, true)} ${String(Math.floor(a.rango.primeraHora / 60)).padStart(2, '0')}:${String(a.rango.primeraHora % 60).padStart(2, '0')} · ${dayLabel(a.rango.hasta, true)} ${String(Math.floor(a.rango.ultimaHora / 60)).padStart(2, '0')}:${String(a.rango.ultimaHora % 60).padStart(2, '0')}` : '—'],
+          ['Días parciales excluidos de tendencias', c?.parciales?.length ? c.parciales.map((d) => dayLabel(d)).join(', ') : 'ninguno'],
           ['Monedas', esc(a.monedas.join(', ') || '—')],
           ...(a.combinacion ? [['Combinación: líneas actualizadas por Item id', fmtInt(a.combinacion.reemplazadas)]] : []),
         ])}
@@ -184,25 +262,20 @@ function auditHtml(app, a) {
 
 function formulasHtml(app) {
   const notes = app.dataNotes();
+  const r = app.ctx?.reglas || DEFAULTS;
   return `<div class="grid2">
     <section><h2 style="margin-bottom:6px">Fórmulas</h2><ul class="small">
-      <li><b>Unidad</b>: cada línea del export (Item id único). Si el archivo trae columna «Cantidad», se usa.</li>
-      <li><b>Venta $</b> = Σ «Precio pagado» (= Precio unitario − Cupón/Descuentos). El costo de envío no se suma.</li>
-      <li><b>Venta neta</b> = estados Entregadas + Enviados + Listo para despachar + Pendientes. Alternativas: sólo entregadas o bruta (todas).</li>
-      <li><b>Canal</b>: «Origen del pedido» contiene «sodimac» → Sodimac; «falabella» → Falabella.</li>
-      <li><b>Modelo logístico</b>: «Tipo de envio» (Dropshipping / Fulfillment by Falabella), validado con «Tipo de Fulfillment».</li>
-      <li><b>Modalidad</b>: «Tipo de proveedor de envio» (Regular, Click &amp; Collect, Next Day, Same day).</li>
-      <li><b>Períodos equivalentes</b>: actual = últimos N días hasta la fecha «hasta»; anterior = los N días previos. Variación = (actual − anterior) / anterior; sin base no se calcula.</li>
-      <li><b>Días sin ventas</b> = fecha «hasta» − fecha de la última venta neta.</li>
-      <li><b>Venta diaria</b> = unidades del rango / días del rango.</li>
-      <li><b>Participación FBF</b> = unidades FBF / (FBF + Dropshipping).</li>
-      <li><b>Precio unitario promedio</b> = Σ(precio unitario × unidades) / unidades.</li>
-      <li><b>Tasa de cancelación</b> = canceladas / (vendidas + canceladas), en unidades.</li>
-      <li><b>Valor cancelado</b> = Σ precio pagado de líneas en estado «Canceladas».</li>
-      <li><b>ABC</b>: A hasta 80 % acumulado de la venta, B hasta 95 %, C resto.</li>
-      <li><b>Día atípico</b>: unidades del día &gt; ${app.ctx?.reglas.atipico ?? 2} × mediana diaria.</li>
-      <li><b>Puntaje</b> (0-100): caída $ (30, relativa al P90 del archivo) + demanda (20, percentil de venta) + tendencia (10) + valor cancelado (15, P90) + canales/precio (10) + FBF (10); × calidad del dato (0,7–1,0; ×0,85 si el período anterior está incompleto). Alta ≥ ${app.ctx?.reglas.prioridad.alta ?? 45}, media ≥ ${app.ctx?.reglas.prioridad.media ?? 25}.</li>
-      <li><b>Cobertura FBF</b> (con inventario) = stock FBF / venta diaria. <b>Sugerido</b> = venta diaria × días objetivo − stock FBF, con tope en stock SAP.</li>
+      <li><b>Unidad</b>: cada línea del export (Item id único). <b>Venta $</b> = Σ «Precio pagado» (precio unitario − cupón); el costo de envío no se suma. <b>Venta neta</b> = Entregadas + Enviados + Listo para despachar + Pendientes.</li>
+      <li><b>Canal</b>: «Origen del pedido». <b>Modelo</b>: «Tipo de envio» (Dropshipping / FBF). <b>Modalidad</b>: «Tipo de proveedor de envio» (Regular, Click &amp; Collect, Next Day, Same Day).</li>
+      <li><b>Días válidos</b>: se excluyen el día parcial del corte del export, los días atípicos (&gt; ${r.atipico}× la mediana diaria), los eventos del calendario y, por SKU, los días con quiebre (cancelación por falta de stock sin ventas, o stock 0 en el histórico).</li>
+      <li><b>Variación por horizonte</b> (3, 7, 14, 21, 30, 60, 90 días, los que el archivo permite) = (venta diaria actual − anterior) / anterior, con venta diaria = unidades / días válidos del período.</li>
+      <li><b>Tendencias</b>: 11 clases según magnitud (umbrales), volumen (≥ ${r.tendencias.minVolumen} u.), diferencia mínima (${r.tendencias.minDifUnidades} u.), frecuencia y persistencia (bloques semanales). Detalle en Demanda y tendencias.</li>
+      <li><b>Pronóstico</b>: promedio móvil 7/14, suavizamiento exponencial, Croston-SBA y Holt amortiguado; el método por familia se elige por menor error (WAPE) en los últimos 7 días válidos. Rango = ± error (mín. 15 %, máx. 90 %).</li>
+      <li><b>FBF</b>: demanda FBF proyectada; con inventario, posición = disponible + tránsito; cobertura = posición / demanda; objetivo = demanda × (reposición + frecuencia + seguridad); sugerido = mín.(objetivo − posición, stock SAP − reserva para Dropshipping).</li>
+      <li><b>Puntajes</b> (0–100) por eje = Σ peso × componente / Σ pesos con datos × √(fracción de peso con datos). Prioridad = mayor puntaje entre los ejes con recomendaciones (alta ≥ ${r.prioridad.alta}, media ≥ ${r.prioridad.media}). Impacto por SKU = el mayor de sus recomendaciones.</li>
+      <li><b>Margen de contribución</b> = (precio pagado − costo − comisión − logística − preparación) / precio pagado. <b>Precio mínimo rentable</b> = (costo + logística + preparación) / (1 − comisión − margen mínimo).</li>
+      <li><b>ABC</b>: A hasta 80 % acumulado de la venta, B hasta 95 %. <b>XYZ</b>: CV de la venta diaria (X ≤ 1, Y ≤ 2). <b>Tasa de cancelación</b> = canceladas / (vendidas + canceladas).</li>
+      <li><b>Seguimiento</b>: SKU antes vs después de la ejecución (misma cantidad de días) menos la variación del resto de su categoría; no prueba causalidad.</li>
     </ul></section>
     <section><h2 style="margin-bottom:6px">Limitaciones de los datos</h2><ul class="small">${notes.map((t) => `<li>${esc(t)}</li>`).join('')}</ul>
       <h2 style="margin:10px 0 6px">Columnas que el formato debe traer</h2>

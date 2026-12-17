@@ -1,5 +1,5 @@
 // 5. Falabella vs. Sodimac: oportunidades cruzadas entre canales.
-import { esc, fmtInt, fmtMoney, fmtPct, kpi, chips, info, varHtml } from '../ui/dom.js';
+import { esc, fmtInt, fmtMoney, fmtPct, kpi, chips, info, varHtml, recsHtml } from '../ui/dom.js';
 import { renderTable } from '../ui/table.js';
 import { runAll, CANAL_CLASES, channelTotals } from '../../engine/index.js';
 import { cSku, cSkuF, cProd, cCat, cPrio, periodLine, periodNotices, sumFooter } from './common.js';
@@ -48,7 +48,7 @@ export function render(app, el) {
 
   renderTable(el.querySelector('#tbl'), {
     id: 'canales', app, title: vs.cls === 'opp' ? 'Oportunidades entre canales' : CANAL_CLASES[vs.cls] || 'Todos', exportName: 'falabella_vs_sodimac', sheet: 'Canales', rows,
-    sort: { key: 'diff', dir: 'desc' }, onRow: (s) => app.open(s.sku),
+    sort: { key: 'diff', dir: 'desc' }, onRow: (s) => app.open(s.sku), expand: (s) => recsHtml(s.opps.filter((o) => ['canal_sodimac', 'canal_falabella', 'precio_canal'].includes(o.tipo)).concat(s.opps.filter((o) => !['canal_sodimac', 'canal_falabella', 'precio_canal'].includes(o.tipo)))),
     columns: [
       cSku(), cSkuF(), cProd(), cCat(),
       { key: 'fal', label: 'Falabella', type: med === 'm' ? 'money' : med === 'p' ? 'pct' : 'int', v: (s) => val(s, 'F'), html: (s) => `${fmtV(val(s, 'F'))}${med !== 'm' ? `<span class="sub">${fmtMoney(s.falM)}</span>` : `<span class="sub">${fmtInt(s.falU)} u.</span>`}` },
@@ -58,14 +58,14 @@ export function render(app, el) {
       { key: 'sodU', label: 'Sodimac u.', type: 'int', v: (s) => s.sodU, hidden: true },
       { key: 'falM', label: 'Falabella $', type: 'money', v: (s) => s.falM, hidden: true },
       { key: 'sodM', label: 'Sodimac $', type: 'money', v: (s) => s.sodM, hidden: true },
-      { key: 'falPu', label: 'Precio Falabella', type: 'money', v: (s) => s.falPu },
-      { key: 'sodPu', label: 'Precio Sodimac', type: 'money', v: (s) => s.sodPu },
+      { key: 'falPu', label: 'Precio Falabella', type: 'money', v: (s) => s.falPu, sm: false },
+      { key: 'sodPu', label: 'Precio Sodimac', type: 'money', v: (s) => s.sodPu, sm: false },
       { key: 'difP', label: 'Dif. precio', type: 'pct', v: (s) => s.ch?.difPrecio ?? null, html: (s) => (s.ch?.difPrecio == null ? '<span class="muted">—</span>' : fmtPct(s.ch.difPrecio, 0, true)), title: '(Falabella − Sodimac) / menor precio. Positivo: más caro en Falabella' },
       { key: 'vF', label: 'Var. Falabella', type: 'var', v: (s) => s.ch?.vF ?? null, hidden: true },
       { key: 'vS', label: 'Var. Sodimac', type: 'var', v: (s) => s.ch?.vS ?? null, hidden: true },
       { key: 'opp', label: 'Oportunidad', type: 'text', v: (s) => s.ch.tags.filter((t) => t !== 'equilibrado').map((t) => CANAL_CLASES[t]).join(' · ') || 'Equilibrado', cls: 'wrap',
         html: (s) => { const t = s.ch.tags.filter((x) => x !== 'equilibrado'); const acc = t.includes('sodimac_mayor') || t.includes('solo_sodimac') ? 'Potenciar Falabella' : t.includes('falabella_mayor') || t.includes('solo_falabella') ? 'Potenciar Sodimac' : t.includes('dif_precio') ? 'Revisar precio' : ''; return `${esc(t.map((x) => CANAL_CLASES[x]).join(' · ') || 'Equilibrado')}${acc ? `<span class="sub">→ ${acc}${s.ch.divergencia ? ` · ${esc(s.ch.divergencia)}` : ''}</span>` : s.ch.divergencia ? `<span class="sub">${esc(s.ch.divergencia)}</span>` : ''}`; } },
-      cPrio(),
+      cPrio(c.reglas),
     ],
     footer: med === 'p' ? null : sumFooter([['fal', (s) => val(s, 'F'), fmtV], ['sod', (s) => val(s, 'S'), fmtV]]),
   });

@@ -124,7 +124,7 @@ export function analyze(rows, o) {
         s.ords.add(r.ord); s.dias.add(r.dn);
         T.u += q1; T.m += m1; T.ords.add(r.ord);
         const c = add(s.canal, r.canal, q1, m1); c.pu = (c.pu || 0) + r.pu * q1;
-        add(s.modelo, r.mod, q1, m1); add(s.mda, r.mda, q1, m1); add(s.region, r.reg, q1, m1);
+        const md = add(s.modelo, r.mod, q1, m1); md.pu = (md.pu || 0) + r.pu * q1; add(s.mda, r.mda, q1, m1); add(s.region, r.reg, q1, m1);
         add(T.canal, r.canal, q1, m1); add(T.modelo, r.mod, q1, m1); add(T.mda, r.mda, q1, m1);
         if (r.pu < s.minPu) s.minPu = r.pu;
         if (r.pu > s.maxPu) s.maxPu = r.pu;
@@ -195,6 +195,8 @@ function derive(s, { hasta, diasRango, W }) {
   s.falM = s.canal.Falabella?.m || 0;
   s.sodM = s.canal.Sodimac?.m || 0;
   s.falPu = s.falU ? s.canal.Falabella.pu / s.falU : null;
+  s.fbfPu = s.fbfU ? s.modelo.FBF.pu / s.fbfU : null;
+  s.dsPu = s.dsU ? s.modelo.Dropshipping.pu / s.dsU : null;
   s.sodPu = s.sodU ? s.canal.Sodimac.pu / s.sodU : null;
   s.var = variation(s.cur.u, s.prev.u);
   s.varM = variation(s.cur.m, s.prev.m);

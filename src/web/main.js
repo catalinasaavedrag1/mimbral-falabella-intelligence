@@ -1,16 +1,19 @@
 // Mimbral Falabella Intelligence — aplicación (navegador). Todo se calcula en el equipo de quien la usa.
 import * as E from '../engine/index.js';
-import { $, $$, esc, toast, showLoading, hideLoading, fmtInt, fmtMoney, dayLabel } from './ui/dom.js';
+import { $, $$, esc, toast, showLoading, hideLoading, fmtInt, dayLabel } from './ui/dom.js';
 import { idbGet, idbSet, idbDel, lsGet, lsSet, lsDel, decodeRows, encodeRows } from './store.js';
 import { openDrawer, renderDrawer, bindDrawer, closeDrawer } from './ui/drawer.js';
-import { VIEWS, NAV } from './views/index.js';
+import { VIEWS, NAV, ALIAS } from './views/index.js';
 
 const app = {
   rows: [], audit: null, archivos: [], extras: {}, origen: 'vacío',
   manualCats: lsGet('manualCats', {}),
   reglas: lsGet('reglas', {}),
+  plan: lsGet('plan', {}),
+  mapeos: lsGet('mapeos', {}),
+  simul: lsGet('simul', {}),
   ui: Object.assign({ filtros: {}, base: 'neta', ventana: 7, custom: {} }, lsGet('ui', {})),
-  view: 'inicio', ctx: null, drawerSku: null, vs: {},
+  view: 'inicio', ctx: null, drawerSku: null, vs: {}, pendingMap: null,
 };
 app.ui.filtros = {}; // los filtros de fecha y texto no se arrastran entre sesiones
 window.MFI = app;
@@ -18,6 +21,7 @@ window.MFI = app;
 // ---------------- Cálculo ----------------
 app.recompute = () => {
   app.ctx = app.rows.length ? E.runAll(app.rows, { filtros: app.ui.filtros, base: app.ui.base, ventana: app.ui.ventana, custom: app.ui.custom, reglas: app.reglas, manualCats: app.manualCats, extras: app.extras }) : null;
+  app._tasks = null;
 };
 app.refresh = () => { app.recompute(); render(); };
 app.saveUi = () => lsSet('ui', { base: app.ui.base, ventana: app.ui.ventana, custom: app.ui.custom });
@@ -34,6 +38,23 @@ app.setManualCats = (skus, cat) => {
 app.clearManualCats = () => { app.manualCats = {}; lsDel('manualCats'); app.refresh(); };
 app.saveRules = (r) => { app.reglas = r; lsSet('reglas', r); app.refresh(); };
 
+// Plan de acción: estado de cada tarea (responsable, fechas, comentarios) guardado en este navegador.
+app.tasks = () => (app._tasks ||= app.ctx ? E.buildTasks(app.ctx, app.plan) : []);
+app.setTask = (ids, patch, { silent = false } = {}) => {
+  const list = Array.isArray(ids) ? ids : [ids];
+  const byId = new Map(app.tasks().map((t) => [t.id, t]));
+  for (const id of list) {
+    const t = byId.get(id);
+    const prev = app.plan[id] || {};
+    app.plan[id] = { ...prev, ...patch, actualizada: Date.now(), ...(t ? { prod: t.prod, cat: t.cat, accion: t.accion, motivo: t.motivo } : {}) };
+    if (patch.estado === 'pendiente' && !app.plan[id].responsable && !app.plan[id].comentario) delete app.plan[id];
+  }
+  lsSet('plan', app.plan);
+  app._tasks = null;
+  if (!silent) render();
+};
+app.saveSimul = (p) => { app.simul = p; lsSet('simul', p); };
+
 // Hoja «Filtros y notas» de cada exportación.
 app.exportMeta = (titulo, n) => {
   const c = app.ctx, f = app.ui.filtros;
@@ -44,6 +65,7 @@ app.exportMeta = (titulo, n) => {
     ['Comparación', c.W.custom ? 'Personalizada' : `${c.W.n} días`], ['Período actual', `${E.dayKey(c.W.cur.a)} a ${E.dayKey(c.W.cur.b)}`], ['Período anterior', `${E.dayKey(c.W.prev.a)} a ${E.dayKey(c.W.prev.b)}`],
     ['Base de venta', E.BASE_LABEL[c.base]], ['Canal', f.canal || 'Todos'], ['Modelo logístico', f.modelo || 'Todos'], ['Modalidad', f.modalidad || 'Todas'], ['Categoría', f.categoria || 'Todas'], ['Búsqueda', f.q || ''],
     ['Archivo(s)', app.archivos.map((a) => a.nombre).join(' + ')],
+    ['Fuentes complementarias', Object.entries(app.extras).map(([k, e]) => `${E.EXTRA_TYPES[k]?.label || k}: ${e.archivo} (${new Date(e.fecha).toLocaleDateString('es-CL')})`).join(' · ') || 'Ninguna'],
     [],
     ['Notas'], ...dataNotes().map((t) => [t]),
   ];
@@ -57,16 +79,25 @@ function dataNotes() {
   out.push('Venta = «Precio pagado» (precio unitario menos cupón), sin costo de envío. Venta neta = entregadas + en proceso (enviados, listos para despachar y pendientes).');
   if (c.range && a?.rango) {
     const h = Math.floor(a.rango.primeraHora / 60), m = a.rango.primeraHora % 60;
-    if (a.rango.primeraHora > 6 * 60) out.push(`El primer día (${dayLabel(c.range.min)}) sólo tiene pedidos desde las ${String(h).padStart(2, '0')}:${String(m).padStart(2, '0')}: es un día parcial (corte del export).`);
+    if (a.rango.primeraHora > 6 * 60) out.push(`El primer día (${dayLabel(c.range.min)}) sólo tiene pedidos desde las ${String(h).padStart(2, '0')}:${String(m).padStart(2, '0')}: es un día parcial (corte del export) y no se usa para tendencias ni pronósticos.`);
     if (a.rango.ultimaHora < 20 * 60) out.push(`El último día (${dayLabel(c.range.max)}) termina a las ${Math.floor(a.rango.ultimaHora / 60)}:${String(a.rango.ultimaHora % 60).padStart(2, '0')}: puede estar incompleto.`);
   }
-  if (c.atipicos.length) out.push(`Días atípicos (más de ${c.reglas.atipico}× la mediana diaria de ${fmtInt(c.mediana)} u.): ${c.atipicos.map((d) => dayLabel(d)).join(', ')}. Comparar contra ellos exagera las caídas.`);
+  if (c.atipicos.length) out.push(`Días atípicos (más de ${c.reglas.atipico}× la mediana diaria de ${fmtInt(c.mediana)} u.): ${c.atipicos.map((d) => dayLabel(d)).join(', ')}. ${c.reglas.tendencias.excluirAtipicos ? 'Se excluyen del cálculo de tendencias y pronósticos.' : 'Se incluyen en tendencias (parámetro).'}`);
   if (c.W.prevConDatos < c.W.prevDias) out.push(`El período anterior tiene datos en ${c.W.prevConDatos} de ${c.W.prevDias} días: la variación está subestimada o no es comparable.`);
+  if (c.H) {
+    const no = c.H.filter((h) => !h.disponible).map((h) => h.h), nc = c.H.filter((h) => h.disponible && !h.comparable).map((h) => h.h);
+    if (no.length) out.push(`Horizontes de ${no.join(', ')} días no disponibles: el archivo cubre ${c.ser.n} días.`);
+    if (nc.length) out.push(`Horizontes de ${nc.join(', ')} días sin período anterior comparable: se muestran sin variación.`);
+  }
+  if (c.fcResumen && c.ser.n < 30) out.push(`El pronóstico a 30 días supera la historia disponible (${c.ser.n} días): úsalo como referencia.`);
   const ex = c.ex.cargados;
-  if (!ex.inv_fbf) out.push('Sin inventario FBF: las recomendaciones de FBF requieren validación; sin ventas no significa sin stock.');
-  if (!ex.catalogo) out.push('Sin catálogo maestro: las categorías se infieren desde el nombre del producto (editables en la ficha).');
-  if (!ex.visitas) out.push('Sin visitas ni conversión: no se puede afirmar que una modalidad o un canal convierte mejor.');
-  if (!ex.costos) out.push('Sin costos ni márgenes: no se evalúa rentabilidad.');
+  const st = E.staleness(app.extras);
+  for (const [k, x] of Object.entries(st)) if (x.vencida) out.push(`«${E.EXTRA_TYPES[k].label}» se cargó hace ${x.dias} días (vigencia sugerida ${x.vigencia}): actualízalo antes de decidir.`);
+  if (!ex.inv_fbf) out.push('Sin inventario FBF: las recomendaciones FBF son candidatos; no se calcula cobertura, sobrestock ni cantidades. Sin ventas no significa sin stock.');
+  if (!ex.inv_sap) out.push('Sin stock SAP: no se calcula cuánto se puede enviar a FBF sin desabastecer otros canales.');
+  if (!ex.catalogo && !ex.categorias) out.push('Sin maestro de productos: las categorías se infieren desde el nombre del producto (editables en la ficha).');
+  if (!ex.visitas) out.push('Sin visitas ni conversión: no se puede afirmar que una modalidad, un canal o la publicidad convierta mejor.');
+  if (!ex.costos) out.push('Sin costos: no se evalúa rentabilidad ni precio mínimo rentable.');
   if (!ex.publicaciones) out.push('Sin archivo de publicaciones: una caída o la ausencia de ventas en un canal no confirma que la publicación esté inactiva.');
   out.push('El valor cancelado es venta no concretada (precio pagado de líneas canceladas), no una pérdida contable.');
   out.push('El export no trae imágenes, stock, visitas ni motivo de devolución.');
@@ -78,12 +109,13 @@ app.dataNotes = dataNotes;
 function render() {
   const has = !!app.ctx;
   $('#filters').hidden = !has;
+  $('#filtBtn').hidden = !has;
   renderNav();
   renderFilters();
   const el = $('#content');
   const view = VIEWS[app.view] ? app.view : 'inicio';
   if (!has && view !== 'carga') {
-    el.innerHTML = `<div class="welcome"><h1>Mimbral Falabella Intelligence</h1><p>Carga el export de pedidos de Falabella Seller Center (Falabella y Sodimac) para ver oportunidades, FBF, recuperación de ventas, canales, categorías, modalidades y cancelaciones.</p><p><button class="btn primary" onclick="location.hash='#/carga'">Cargar Excel de pedidos</button></p><p class="small muted">El archivo se procesa en este navegador; no se envía a ningún servidor.</p></div>`;
+    el.innerHTML = `<div class="welcome"><h1>Mimbral Falabella Intelligence</h1><p>Carga el export de pedidos de Falabella Seller Center (Falabella y Sodimac) para ver decisiones comerciales, tendencias, FBF, recuperación de ventas, canales, categorías, logística y cancelaciones.</p><p><button class="btn primary" onclick="location.hash='#/carga'">Cargar Excel de pedidos</button></p><p class="small muted">El archivo se procesa en este navegador; no se envía a ningún servidor.</p></div>`;
   } else {
     try { VIEWS[view].render(app, el); }
     catch (err) { console.error(err); el.innerHTML = `<div class="notice warn">Error al mostrar el módulo: ${esc(err.message)}</div>`; }
@@ -92,17 +124,20 @@ function render() {
   const notes = dataNotes();
   $('#notesBtn').textContent = `Notas de datos (${notes.length})`;
   $('#notesBtn').hidden = !has;
+  lastW = window.innerWidth;
 }
 app.render = render;
 
 function renderNav() {
   const c = app.ctx;
   const counts = c ? {
-    inicio: c.list.filter((s) => s.opps?.length).length,
+    inicio: c.list.filter((s) => s.prioridad === 'Alta').length,
+    plan: app.tasks().filter((t) => t.vigente && t.estado === 'pendiente' && t.prioridad === 'Alta').length,
     fbf: c.list.filter((s) => ['comenzar', 'aumentar', 'reponer'].includes(s.fbf?.cls)).length,
     recuperacion: c.list.filter((s) => s.rec?.includes('dejo') || s.rec?.includes('cayo')).length,
   } : {};
-  $('#nav').innerHTML = NAV.map((n) => n === '-' ? '<div class="sep"></div>' : `<a href="#/${n.key}" class="${app.view === n.key ? 'active' : ''}">${esc(n.label)}${counts[n.key] !== undefined ? `<span class="n">${fmtInt(counts[n.key])}</span>` : ''}</a>`).join('');
+  const titles = { inicio: 'SKU con prioridad alta', plan: 'Tareas pendientes de prioridad alta', fbf: 'Comenzar, aumentar o reponer FBF', recuperacion: 'Dejaron de vender o cayeron' };
+  $('#nav').innerHTML = NAV.map((n) => (n.g ? `<div class="g">${esc(n.g)}</div>` : `<a href="#/${n.key}" class="${app.view === n.key ? 'active' : ''}"${app.view === n.key ? ' aria-current="page"' : ''}>${esc(n.label)}${counts[n.key] ? `<span class="n" title="${esc(titles[n.key])}">${fmtInt(counts[n.key])}</span>` : ''}</a>`)).join('');
   const a = app.audit;
   $('#sideFoot').innerHTML = app.rows.length ? `<b>${esc(app.origen)}</b><br>${app.archivos.map((x) => esc(x.nombre)).join('<br>')}<br>${fmtInt(app.rows.length)} líneas · ${a?.rango ? `${dayLabel(a.rango.desde)} → ${dayLabel(a.rango.hasta)}` : ''}` : 'Sin datos cargados';
 }
@@ -131,6 +166,19 @@ function renderFilters() {
   }
   const activos = ['canal', 'modelo', 'modalidad', 'categoria', 'q'].filter((k) => f[k]).length + (f.desde || f.hasta ? 1 : 0);
   $('#fClear').hidden = !activos;
+  const badge = $('#filtCount');
+  badge.hidden = !activos; badge.textContent = activos;
+}
+
+function setPanel(which, open) {
+  if (which === 'side') {
+    $('#side').classList.toggle('open', open);
+    $('#sideBg').hidden = !open;
+    $('#menuBtn').setAttribute('aria-expanded', String(open));
+  } else {
+    $('#filters').classList.toggle('open', open);
+    $('#filtBtn').setAttribute('aria-expanded', String(open));
+  }
 }
 
 function bindFilters() {
@@ -164,25 +212,63 @@ function bindFilters() {
   $('#notesBtn').addEventListener('click', () => {
     const p = $('#notesPanel');
     if (!p.hidden) { p.hidden = true; return; }
-    p.innerHTML = `<h3>Notas de datos y limitaciones</h3><ul>${dataNotes().map((t) => `<li>${esc(t)}</li>`).join('')}</ul><div class="small muted">Las fórmulas están en «Carga de datos › Fórmulas».</div>`;
+    p.innerHTML = `<h3>Notas de datos y limitaciones</h3><ul>${dataNotes().map((x) => `<li>${esc(x)}</li>`).join('')}</ul><div class="small muted">Fórmulas y reglas en «Carga de datos › Fórmulas y limitaciones».</div>`;
     p.hidden = false;
+    setPanel('filters', false);
   });
   document.addEventListener('click', (e) => { if (!e.target.closest('#notesPanel') && !e.target.closest('#notesBtn')) $('#notesPanel').hidden = true; });
-  $('#menuBtn').addEventListener('click', () => $('.side').classList.toggle('open'));
-  $('#nav').addEventListener('click', () => $('.side').classList.remove('open'));
+  // Barra superior (pantallas angostas): menú lateral y filtros plegables.
+  $('#menuBtn').addEventListener('click', () => setPanel('side', !$('#side').classList.contains('open')));
+  $('#sideBg').addEventListener('click', () => setPanel('side', false));
+  $('#nav').addEventListener('click', (e) => { if (e.target.closest('a')) setPanel('side', false); });
+  $('#filtBtn').addEventListener('click', () => setPanel('filters', !$('#filters').classList.contains('open')));
+  document.addEventListener('keydown', (e) => { if (e.key === 'Escape') { setPanel('side', false); if (!app.drawerSku) setPanel('filters', false); } });
+  // Enlaces que abren una pestaña concreta de Carga de datos (p. ej. el Centro de datos).
+  document.addEventListener('click', (e) => { const g = e.target.closest('[data-tab-go]'); if (g) app.vs.carga = Object.assign(app.vs.carga || {}, { tab: g.dataset.tabGo }); });
 }
 
-// Tooltip global para los gráficos (atributo data-tip con HTML generado por la app).
+// Tooltip global para los gráficos (atributo data-tip con HTML generado por la app). En pantallas táctiles
+// se muestra al tocar y se oculta al tocar fuera o a los 4 segundos.
 function bindTips() {
   const tip = document.createElement('div');
   tip.className = 'tip'; tip.hidden = true; document.body.appendChild(tip);
+  let timer;
+  const show = (t, x, y) => {
+    tip.innerHTML = t.getAttribute('data-tip');
+    tip.hidden = false;
+    const left = Math.max(8, Math.min(x + 12, window.innerWidth - tip.offsetWidth - 8));
+    const top = y + 14 + tip.offsetHeight > window.innerHeight ? y - tip.offsetHeight - 10 : y + 14;
+    tip.style.left = left + 'px'; tip.style.top = Math.max(8, top) + 'px';
+  };
   document.addEventListener('mousemove', (e) => {
     const t = e.target.closest?.('[data-tip]');
     if (!t) { tip.hidden = true; return; }
-    tip.innerHTML = t.getAttribute('data-tip');
-    tip.hidden = false;
-    const x = Math.min(e.clientX + 12, window.innerWidth - tip.offsetWidth - 8);
-    tip.style.left = x + 'px'; tip.style.top = (e.clientY + 14) + 'px';
+    show(t, e.clientX, e.clientY);
+  });
+  document.addEventListener('pointerdown', (e) => {
+    if (e.pointerType === 'mouse') return;
+    const t = e.target.closest?.('[data-tip]');
+    clearTimeout(timer);
+    if (!t) { tip.hidden = true; return; }
+    show(t, e.clientX, e.clientY);
+    timer = setTimeout(() => { tip.hidden = true; }, 4000);
+  });
+  window.addEventListener('scroll', () => { tip.hidden = true; }, { passive: true });
+}
+
+// Re-dibuja al cambiar el ancho (gráficos y columnas se adaptan). Sólo el ancho: el teclado del teléfono
+// cambia el alto y no debe borrar lo que se escribe.
+let lastW = window.innerWidth, rt;
+function bindResize() {
+  window.addEventListener('resize', () => {
+    clearTimeout(rt);
+    rt = setTimeout(() => {
+      if (Math.abs(window.innerWidth - lastW) < 40) return;
+      if (window.innerWidth > 860) { setPanel('side', false); setPanel('filters', false); }
+      const ae = document.activeElement;
+      if (ae && ae.matches('input,textarea,select') && ae.closest('#content')) return;
+      render();
+    }, 200);
   });
 }
 
@@ -227,20 +313,36 @@ app.loadOrders = async (file, modo = 'reemplazar') => {
   } finally { hideLoading(); }
 };
 
-app.loadExtra = async (tipo, file) => {
+// Fuente complementaria. Intenta con el mapeo guardado, luego con el reconocimiento automático; si nada
+// sirve, deja el archivo pendiente para que la persona elija las columnas (Centro de datos).
+app.loadExtra = async (tipo, file, mapeo = null) => {
   showLoading(`Leyendo ${file.name}…`);
   try {
     const m = await readMatrices(file);
-    const r = E.parseExtra(tipo, m.raw, m.text);
-    app.extras[tipo] = { archivo: file.name, fecha: new Date().toISOString(), registros: r.registros, filas: r.filas, columnas: r.columnas, faltan: r.faltan };
+    const intentos = mapeo ? [mapeo] : [app.mapeos[tipo], null].filter((x, i) => i === 1 || x);
+    let r = null, err = null;
+    for (const mp of intentos) {
+      try { r = E.parseExtra(tipo, m.raw, m.text, mp || undefined); break; } catch (e) { err = e; }
+    }
+    if (!r) {
+      if (err?.mapeable) { app.pendingMap = { tipo, file, headers: err.headers, msg: err.message }; app.go('carga', { tab: 'extras' }); render(); toast('Elige las columnas del archivo', 4000); return false; }
+      throw err;
+    }
+    if (mapeo) { app.mapeos[tipo] = r.mapeo; lsSet('mapeos', app.mapeos); }
+    app.pendingMap = null;
+    app.extras[tipo] = { archivo: file.name, fecha: new Date().toISOString(), registros: r.registros, filas: r.filas, nFilas: r.nFilas, columnas: r.columnas, mapeo: r.mapeo, faltan: r.faltan, sinSku: r.sinSku, malas: r.malas };
     await idbSet('extras', app.extras);
     app.refresh();
-    toast(`${E.EXTRA_TYPES[tipo].label}: ${fmtInt(Object.keys(r.registros).length)} SKU leídos`, 3500);
-  } catch (err) {
-    toast(`No se pudo leer: ${err.message}`, 6000);
+    const n = r.filas ? r.filas.length : Object.keys(r.registros).length;
+    toast(`${E.EXTRA_TYPES[tipo].label}: ${fmtInt(n)} ${r.filas ? 'filas' : 'registros'} leídos`, 3500);
+    return true;
+  } catch (e) {
+    toast(`No se pudo leer: ${e.message}`, 6000);
+    return false;
   } finally { hideLoading(); }
 };
 app.removeExtra = async (tipo) => { delete app.extras[tipo]; await idbSet('extras', app.extras); app.refresh(); };
+app.forgetMapping = (tipo) => { delete app.mapeos[tipo]; lsSet('mapeos', app.mapeos); render(); };
 
 app.clearBrowserData = async () => {
   await idbDel('data'); await idbDel('extras');
@@ -265,8 +367,11 @@ async function loadInitial() {
 
 // ---------------- Arranque ----------------
 function route() {
-  const v = (location.hash.replace(/^#\/?/, '').split('?')[0]) || 'inicio';
+  let v = (location.hash.replace(/^#\/?/, '').split('?')[0]) || 'inicio';
+  if (ALIAS[v]) { location.replace(`#/${ALIAS[v]}`); return; }
   app.view = VIEWS[v] ? v : 'inicio';
+  setPanel('side', false);
+  setPanel('filters', false);
   window.scrollTo(0, 0);
   render();
 }
@@ -274,6 +379,7 @@ function route() {
 async function boot() {
   bindFilters();
   bindTips();
+  bindResize();
   bindDrawer(app);
   await loadInitial();
   app.recompute();

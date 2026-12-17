@@ -1,8 +1,9 @@
-// 7. Modalidades de entrega: modelo logístico (Dropshipping / FBF) y modalidad (Regular, C&C, Next Day,
-// Same Day) se analizan por separado; la combinación se muestra en una matriz aparte.
-import { esc, fmtInt, fmtMoney, fmtPct, kpi, tabs, info } from '../ui/dom.js';
+// 11. Logística y modalidades: modelo logístico (Dropshipping / FBF) y modalidad (Regular, C&C, Next Day,
+// Same Day) se analizan por separado; la combinación va en una matriz aparte. Incluye el antes y después de los
+// SKU que empezaron a vender por FBF.
+import { esc, fmtInt, fmtMoney, fmtPct, fmtDec, kpi, tabs, info, varHtml, dayLabel } from '../ui/dom.js';
 import { renderTable } from '../ui/table.js';
-import { deliveryReport, MODALIDADES } from '../../engine/index.js';
+import { deliveryReport, MODALIDADES, logisticsChanges } from '../../engine/index.js';
 import { cSku, cSkuF, cProd, cCat, periodLine, sumFooter } from './common.js';
 
 const metricCols = (labelKey, labelFn) => [
@@ -21,15 +22,16 @@ const metricCols = (labelKey, labelFn) => [
 
 export function render(app, el) {
   const c = app.ctx;
-  const vs = (app.vs.modalidades ||= { tab: 'resumen', combo: '' });
+  const vs = (app.vs.logistica ||= { tab: 'resumen', combo: '' });
   const rep = deliveryReport(c);
   const fast = rep.modalidad.filter((r) => r.key === 'Next Day' || r.key === 'Same Day').reduce((a, r) => a + r.u, 0);
   const cc = rep.modalidad.find((r) => r.key === 'Click & Collect');
   const top = [...rep.modalidad].sort((a, b) => b.u - a.u)[0];
+  const cambios = logisticsChanges(c);
   const worst = rep.modalidad.filter((r) => r.u + r.cancU >= 20).sort((a, b) => (b.cancRate ?? 0) - (a.cancRate ?? 0))[0];
 
   el.innerHTML = `
-    <div class="head"><h1>Modalidades de entrega</h1><span class="per">${periodLine(c)}</span></div>
+    <div class="head"><h1>Logística y modalidades</h1><span class="per">${periodLine(c)}</span></div>
     <div class="kpis">
       ${kpi('Dropshipping', fmtPct(rep.modelo.find((r) => r.key === 'Dropshipping')?.partU, 1), `${fmtInt(rep.modelo.find((r) => r.key === 'Dropshipping')?.u || 0)} u.`)}
       ${kpi('FBF', fmtPct(rep.modelo.find((r) => r.key === 'FBF')?.partU, 1), `${fmtInt(rep.modelo.find((r) => r.key === 'FBF')?.u || 0)} u.`)}
@@ -38,7 +40,7 @@ export function render(app, el) {
       ${kpi('Entregas rápidas', fmtPct(c.T.u ? fast / c.T.u : null, 1), `${fmtInt(fast)} u. Next Day + Same Day`)}
       ${kpi('Mayor tasa de cancelación', esc(worst?.key || '—'), worst ? `${fmtPct(worst.cancRate, 1)} de sus unidades` : '')}
     </div>
-    ${tabs([{ key: 'resumen', label: 'Modelo y modalidad' }, { key: 'skus', label: 'Productos por modalidad', count: rep.skus.length }, { key: 'geo', label: 'Regiones y comunas', count: rep.region.length }, { key: 'op', label: 'Operadores', count: rep.operador.length }], vs.tab, 'data-tab')}
+    ${tabs([{ key: 'resumen', label: 'Modelo y modalidad' }, { key: 'skus', label: 'Productos por modalidad', count: rep.skus.length }, { key: 'geo', label: 'Regiones y comunas', count: rep.region.length }, { key: 'op', label: 'Operadores', count: rep.operador.length }, { key: 'cambios', label: 'Cambios a FBF: antes y después', count: cambios.length }], vs.tab, 'data-tab')}
     ${info('Cómo leer este módulo', `<ul><li><b>Modelo logístico</b> (Dropshipping / FBF, columna «Tipo de envio») y <b>modalidad de entrega</b> (columna «Tipo de proveedor de envio») son dimensiones independientes: no se mezclan; la matriz muestra la combinación.</li><li><b>Tasa de cancelación</b> = unidades canceladas / (vendidas + canceladas) en esa modalidad.</li><li>El archivo no trae visitas: <b>no se puede afirmar que una modalidad aumente la conversión</b>; sólo se describe dónde se concentra la demanda y cómo se comporta.</li><li>Las regiones se normalizan (el export las escribe de varias formas); la comuna se agrupa por su nombre.</li></ul>`)}
     <div id="body"></div>`;
   const body = el.querySelector('#body');
@@ -83,10 +85,33 @@ export function render(app, el) {
       { key: 'rap', label: '% rápidas', type: 'pct', v: (r) => r.rapShare }, { key: 'cancU', label: 'Cancel. u.', type: 'int', v: (r) => r.cancU }, { key: 'cancRate', label: 'Tasa cancel.', type: 'pct', digits: 1, v: (r) => r.cancRate }];
     renderTable(body.querySelector('#tReg'), { id: 'mod_region', app, title: 'Regiones (de envío)', exportName: 'regiones', rows: rep.region, key: (r) => r.key, sku: null, sort: { key: 'm', dir: 'desc' }, columns: geoCols({ key: 'key', label: 'Región', type: 'text', v: (r) => r.key }), footer: sumFooter([['u', (r) => r.u], ['m', (r) => r.m, fmtMoney], ['cancU', (r) => r.cancU]]) });
     renderTable(body.querySelector('#tCom'), { id: 'mod_comuna', app, title: 'Comunas (de envío)', exportName: 'comunas', rows: rep.comuna, key: (r) => r.key, sku: null, sort: { key: 'm', dir: 'desc' }, pageSize: 50, columns: geoCols({ key: 'key', label: 'Comuna', type: 'text', v: (r) => r.com, html: (r) => `${esc(r.com)}<span class="sub">${esc(r.reg)}</span>` }) });
+  } else if (vs.tab === 'cambios') {
+    renderCambios(app, body, cambios);
   } else {
     body.innerHTML = '<div id="tOp"></div><div class="small muted">Operador logístico informado en el export (última milla). Útil para cruzar atrasos y no entregas.</div>';
     renderTable(body.querySelector('#tOp'), { id: 'mod_op', app, title: 'Operadores logísticos', exportName: 'operadores', rows: rep.operador, key: (r) => r.key, sku: null, sort: { key: 'u', dir: 'desc' },
       columns: [{ key: 'op', label: 'Operador', type: 'text', v: (r) => r.op }, { key: 'mod', label: 'Modelo', type: 'text', v: (r) => r.mod }, ...metricCols('', () => '').slice(1)] });
   }
   el.querySelectorAll('[data-tab]').forEach((b) => b.addEventListener('click', () => { vs.tab = b.dataset.tab; if (b.dataset.tab !== 'skus') vs.combo = ''; app.render(); }));
+}
+
+function renderCambios(app, body, rows) {
+  body.innerHTML = `
+    <div class="notice">SKU que empezaron a vender por FBF después de al menos 7 días vendiendo sólo por Dropshipping: se comparan los 7 días previos y los 7 posteriores al primer día con venta FBF (sólo días válidos). <b>Asociación, no causalidad</b>: la comparación es razonable sólo si el precio se mantuvo y no hubo días atípicos.</div>
+    <div id="tCam"></div>`;
+  renderTable(body.querySelector('#tCam'), {
+    id: 'log_cambios', app, title: 'Antes y después del cambio a FBF', exportName: 'cambios_fbf', rows, sort: { key: 'varU', dir: 'desc' }, onRow: (r) => app.open(r.sku),
+    empty: 'Ningún SKU empezó a vender por FBF con 7 días de historia antes y después dentro del archivo.',
+    columns: [
+      cSku(), cProd(), cCat(),
+      { key: 'inicio', label: 'Primera venta FBF', type: 'date', v: (r) => r.inicio },
+      { key: 'antes', label: 'Venta diaria antes', type: 'dec', digits: 2, v: (r) => r.antes.rate, html: (r) => `${fmtDec(r.antes.rate, 2)}<span class="sub">${fmtInt(r.antes.u)} u. en ${r.antes.dias} días</span>` },
+      { key: 'despues', label: 'Venta diaria después', type: 'dec', digits: 2, v: (r) => r.despues.rate, html: (r) => `${fmtDec(r.despues.rate, 2)}<span class="sub">${fmtInt(r.despues.u)} u. en ${r.despues.dias} días</span>` },
+      { key: 'varU', label: 'Var. unidades', type: 'var', v: (r) => r.varU },
+      { key: 'varP', label: 'Var. precio', type: 'var', v: (r) => r.varP, sm: false },
+      { key: 'comp', label: 'Comparable', type: 'text', v: (r) => (r.comparable ? 'Sí' : 'Con reservas'), html: (r) => (r.comparable ? '<span class="tag conf">Sí</span>' : '<span class="tag hip">Con reservas</span>') },
+      { key: 'nota', label: 'Nota', type: 'text', v: (r) => r.nota, cls: 'wrap', hidden: true },
+    ],
+  });
+  void varHtml; void dayLabel;
 }

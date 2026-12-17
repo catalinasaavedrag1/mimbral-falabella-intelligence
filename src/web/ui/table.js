@@ -1,14 +1,21 @@
 // Tabla genérica: ordenar por cualquier columna, seleccionar varias filas, copiar SKU (uno o en masa),
-// buscar dentro de la tabla y exportar a Excel con formatos. La selección se mantiene al cambiar de página.
+// buscar dentro de la tabla, elegir columnas visibles, desplegar el detalle de una fila y exportar a Excel
+// con formatos. La selección se mantiene al cambiar de página; las columnas elegidas se guardan.
+// En pantallas angostas se ocultan las columnas marcadas `sm: false` (se ven al exportar o en la ficha).
 
 import { esc, fmtInt, fmtMoney, fmtPct, fmtDec, dayLabel, varHtml, copyText, toast } from './dom.js';
+import { sparkline } from './chart.js';
 import { norm, dayKey } from '../../engine/util.js';
+import { lsGet, lsSet, lsDel } from '../store.js';
 
-const STATE = new Map(); // id → { key, dir, page, sel:Set, q }
+const STATE = new Map(); // id → { key, dir, page, sel:Set, q, exp:Set, cols:Set|null, pick }
 
 export function tableState(id) {
   let s = STATE.get(id);
-  if (!s) STATE.set(id, (s = { key: null, dir: null, page: 1, sel: new Set(), q: '' }));
+  if (!s) {
+    const saved = lsGet(`cols:${id}`, null);
+    STATE.set(id, (s = { key: null, dir: null, page: 1, sel: new Set(), q: '', exp: new Set(), cols: Array.isArray(saved) ? new Set(saved) : null, pick: false }));
+  }
   return s;
 }
 
@@ -16,13 +23,14 @@ function cellHtml(c, r) {
   if (c.html) return c.html(r);
   const v = c.v(r);
   switch (c.type) {
-    case 'sku': return `<span class="sku">${esc(v)}<button class="cp" data-cp="${esc(v)}" title="Copiar SKU">⧉</button></span>`;
+    case 'sku': return `<span class="sku">${esc(v)}<button class="cp" data-cp="${esc(v)}" title="Copiar SKU" aria-label="Copiar SKU ${esc(v)}">⧉</button></span>`;
     case 'int': return v === null || v === undefined ? '<span class="muted">—</span>' : fmtInt(v);
     case 'money': return v === null || v === undefined ? '<span class="muted">—</span>' : fmtMoney(v);
     case 'pct': return v === null || v === undefined ? '<span class="muted">—</span>' : fmtPct(v, c.digits ?? 0);
     case 'var': return varHtml(v);
     case 'dec': return v === null || v === undefined ? '<span class="muted">—</span>' : fmtDec(v, c.digits ?? 1);
     case 'date': return v === null || v === undefined ? '<span class="muted">—</span>' : dayLabel(v);
+    case 'spark': return v ? sparkline(v) : '';
     default: return esc(v ?? '');
   }
 }
@@ -44,36 +52,38 @@ function sortRows(rows, col, dir) {
   });
 }
 
+const visibleCols = (cfg, st) => cfg.columns.filter((c) => c.fixed || (st.cols ? st.cols.has(c.key) : !c.hidden));
+
 /**
  * @param {HTMLElement} el
- * @param {object} cfg  { id, title, columns, rows, key, sku, sort, pageSize, exportName, onRow, footer, note, app }
+ * @param {object} cfg  { id, title, columns, rows, key, sku, sort, pageSize, exportName, onRow, footer, app, expand, barExtra, empty, openKey }
  */
 export function renderTable(el, cfg) {
   const st = tableState(cfg.id);
-  const cols = cfg.columns.filter((c) => !c.hidden);
   if (!st.key && cfg.sort) { st.key = cfg.sort.key; st.dir = cfg.sort.dir; }
   const keyOf = cfg.key || ((r) => r.sku);
   const skuOf = cfg.sku === null ? null : cfg.sku || ((r) => r.sku);
   const pageSize = cfg.pageSize || 100;
 
   const draw = () => {
+    const cols = visibleCols(cfg, st);
     let rows = cfg.rows;
     if (st.q) {
       const toks = norm(st.q).split(' ').filter(Boolean);
       rows = rows.filter((r) => {
-        const hay = norm(cols.filter((c) => c.type === 'sku' || c.type === 'text' || c.search).map((c) => c.v(r)).join(' '));
+        const hay = norm(cfg.columns.filter((c) => c.type === 'sku' || c.type === 'text' || c.search).map((c) => c.v(r)).join(' '));
         return toks.every((t) => hay.includes(t));
       });
     }
     const col = cfg.columns.find((c) => c.key === st.key);
     rows = sortRows(rows, col, st.dir);
     const shown = rows.slice(0, st.page * pageSize);
-    // Limpia selecciones que ya no existen en los datos.
     const keys = new Set(cfg.rows.map(keyOf));
     for (const k of [...st.sel]) if (!keys.has(k)) st.sel.delete(k);
     const nSel = st.sel.size;
     const allSel = rows.length > 0 && rows.every((r) => st.sel.has(keyOf(r)));
     const foot = cfg.footer ? cfg.footer(rows) : null;
+    const nCols = cols.length + (skuOf ? 1 : 0) + (cfg.expand ? 1 : 0);
     el.innerHTML = `
       <div class="tbl-wrap">
         <div class="tbl-bar">
@@ -81,27 +91,34 @@ export function renderTable(el, cfg) {
           <span class="cnt">${fmtInt(rows.length)} ${rows.length === 1 ? 'fila' : 'filas'}${nSel ? ` · ${nSel} seleccionadas <button class="btn link sm" data-act="clear">quitar</button>` : ''}</span>
           ${cfg.barExtra || ''}
           <span class="sp"></span>
-          <input class="ctl tq" data-act="q" placeholder="Buscar en la tabla" value="${esc(st.q)}">
+          <input class="ctl tq" data-act="q" type="search" placeholder="Buscar en la tabla" value="${esc(st.q)}" aria-label="Buscar en la tabla">
+          <button class="btn sm" data-act="cols" title="Elegir columnas visibles" aria-expanded="${st.pick}">Columnas</button>
           ${skuOf ? `<button class="btn sm" data-act="copy" title="Copia los SKU seleccionados (o todos los de la tabla), uno por línea">Copiar SKU${nSel ? ` (${nSel})` : ''}</button>` : ''}
           <button class="btn sm" data-act="xlsx" title="Exporta ${nSel ? 'las filas seleccionadas' : 'todas las filas filtradas'} con todas las columnas">Excel${nSel ? ` (${nSel})` : ''}</button>
         </div>
+        ${st.pick ? `<div class="colpick" role="dialog" aria-label="Columnas visibles"><div class="h"><span>Columnas visibles</span><button class="btn link sm" data-act="colsreset">Restablecer</button></div>
+          ${cfg.columns.filter((c) => !c.fixed && c.type !== 'hidden').map((c) => `<label><input type="checkbox" data-col="${esc(c.key)}" ${cols.includes(c) ? 'checked' : ''}>${esc(c.expLabel && c.expLabel !== c.label ? `${c.label} (${c.expLabel})` : c.label)}</label>`).join('')}
+          <div class="small muted" style="margin-top:4px">La exportación a Excel incluye todas las columnas.</div></div>` : ''}
         <div class="tbl-scroll">
           <table class="t">
             <thead><tr>
-              ${skuOf ? `<th class="ck nosort"><input type="checkbox" data-act="all" ${allSel ? 'checked' : ''} title="Seleccionar todas las filas filtradas"></th>` : ''}
-              ${cols.map((c) => `<th class="${isNum(c) ? 'num' : ''}${c.nosort ? ' nosort' : ''}" data-sort="${esc(c.key)}" title="${esc(c.title || '')}">${esc(c.label)}${st.key === c.key ? `<span class="ar">${st.dir === 'asc' ? '▲' : '▼'}</span>` : ''}</th>`).join('')}
+              ${skuOf ? `<th class="ck nosort"><input type="checkbox" data-act="all" ${allSel ? 'checked' : ''} title="Seleccionar todas las filas filtradas" aria-label="Seleccionar todas"></th>` : ''}
+              ${cfg.expand ? '<th class="xp nosort"></th>' : ''}
+              ${cols.map((c) => `<th class="${isNum(c) ? 'num' : ''}${c.nosort ? ' nosort' : ''}${c.sm === false ? ' hsm' : ''}" data-sort="${esc(c.key)}" title="${esc(c.title || '')}">${esc(c.label)}${st.key === c.key ? `<span class="ar">${st.dir === 'asc' ? '▲' : '▼'}</span>` : ''}</th>`).join('')}
             </tr></thead>
             <tbody>
               ${shown.map((r) => {
                 const k = keyOf(r);
                 const sel = st.sel.has(k);
+                const open = cfg.expand && st.exp.has(String(k));
                 return `<tr data-k="${esc(k)}" class="${sel ? 'sel' : ''}${cfg.openKey && cfg.openKey === k ? ' open' : ''}">
-                  ${skuOf ? `<td class="ck"><input type="checkbox" data-act="one" ${sel ? 'checked' : ''}></td>` : ''}
-                  ${cols.map((c) => `<td class="${isNum(c) ? 'num' : ''}${c.cls ? ' ' + c.cls : ''}">${cellHtml(c, r)}</td>`).join('')}
-                </tr>`;
+                  ${skuOf ? `<td class="ck"><input type="checkbox" data-act="one" ${sel ? 'checked' : ''} aria-label="Seleccionar fila"></td>` : ''}
+                  ${cfg.expand ? `<td class="xp"><button class="xbtn" data-act="exp" aria-expanded="${open}" title="${open ? 'Ocultar' : 'Ver'} recomendaciones">${open ? '▾' : '▸'}</button></td>` : ''}
+                  ${cols.map((c) => `<td class="${isNum(c) ? 'num' : ''}${c.cls ? ' ' + c.cls : ''}${c.sm === false ? ' hsm' : ''}">${cellHtml(c, r)}</td>`).join('')}
+                </tr>${open ? `<tr class="xrow" data-x="${esc(k)}"><td colspan="${nCols}">${cfg.expand(r)}</td></tr>` : ''}`;
               }).join('')}
             </tbody>
-            ${foot ? `<tfoot><tr>${skuOf ? '<td></td>' : ''}${cols.map((c) => `<td class="${isNum(c) ? 'num' : ''}">${foot[c.key] ?? ''}</td>`).join('')}</tr></tfoot>` : ''}
+            ${foot ? `<tfoot><tr>${skuOf ? '<td></td>' : ''}${cfg.expand ? '<td></td>' : ''}${cols.map((c) => `<td class="${isNum(c) ? 'num' : ''}${c.sm === false ? ' hsm' : ''}">${foot[c.key] ?? ''}</td>`).join('')}</tr></tfoot>` : ''}
           </table>
           ${rows.length ? '' : `<div class="empty">${esc(cfg.empty || 'Sin filas con los filtros actuales.')}</div>`}
         </div>
@@ -122,8 +139,20 @@ export function renderTable(el, cfg) {
     if (cp) { e.stopPropagation(); await copyText(cp.dataset.cp); toast(`SKU ${cp.dataset.cp} copiado`); return; }
     const act = e.target.closest('[data-act]')?.dataset.act;
     const s = tableState(c.id);
+    if (e.target.closest('.colpick')) {
+      const ck = e.target.closest('[data-col]');
+      if (ck) {
+        const vis = new Set(visibleCols(c, s).filter((x) => !x.fixed).map((x) => x.key));
+        if (ck.checked) vis.add(ck.dataset.col); else vis.delete(ck.dataset.col);
+        s.cols = vis; lsSet(`cols:${c.id}`, [...vis]); d();
+      } else if (act === 'colsreset') { s.cols = null; lsDel(`cols:${c.id}`); d(); }
+      return;
+    }
+    if (act === 'cols') { s.pick = !s.pick; d(); return; }
+    if (s.pick && !e.target.closest('.colpick')) { s.pick = false; d(); }
     if (act === 'one') { const k = e.target.closest('tr').dataset.k; s.sel.has(k) ? s.sel.delete(k) : s.sel.add(k); d(); return; }
     if (act === 'all') { const rows = el._rows || []; const all = rows.every((r) => s.sel.has(kOf(r))); for (const r of rows) all ? s.sel.delete(kOf(r)) : s.sel.add(kOf(r)); d(); return; }
+    if (act === 'exp') { const k = e.target.closest('tr').dataset.k; s.exp.has(k) ? s.exp.delete(k) : s.exp.add(k); d(); return; }
     if (act === 'clear') { s.sel.clear(); d(); return; }
     if (act === 'more') { s.page++; d(); return; }
     if (act === 'allpages') { s.page = 1e6; d(); return; }
@@ -135,7 +164,10 @@ export function renderTable(el, cfg) {
       return;
     }
     if (act === 'xlsx') { exportRows(c, (el._rows || []).filter((r) => !s.sel.size || s.sel.has(kOf(r)))); return; }
-    if (act === 'q' || e.target.closest('td.ck') || e.target.closest('input,select,button,a')) return;
+    if (act === 'q' || e.target.closest('td.ck') || e.target.closest('tr.xrow') || e.target.closest('input,select,button,a,textarea')) {
+      if (e.target.closest('tr.xrow') && c.onExpandClick) c.onExpandClick(e);
+      return;
+    }
     const th = e.target.closest('th[data-sort]');
     if (th && !th.classList.contains('nosort')) {
       const key = th.dataset.sort;
@@ -164,10 +196,10 @@ export function renderTable(el, cfg) {
 
 const FMT = { int: '#,##0', money: '"$"#,##0', pct: '0.0%', var: '0.0%', dec: '0.00' };
 
-export function exportRows(cfg, rows) {
+export function exportRows(cfg, rows, extraSheets = []) {
   const XLSX = globalThis.XLSX;
   if (!XLSX) { toast('No se pudo cargar la librería de Excel'); return; }
-  const cols = cfg.columns.filter((c) => c.exp !== false);
+  const cols = cfg.columns.filter((c) => c.exp !== false && c.type !== 'spark');
   const header = cols.map((c) => c.expLabel || c.label);
   const aoa = [header];
   for (const r of rows) {
@@ -180,7 +212,6 @@ export function exportRows(cfg, rows) {
     }));
   }
   const ws = XLSX.utils.aoa_to_sheet(aoa);
-  // Formatos numéricos y SKU como texto (conserva ceros iniciales).
   cols.forEach((c, ci) => {
     const fmt = FMT[c.type];
     for (let ri = 1; ri < aoa.length; ri++) {
@@ -195,6 +226,7 @@ export function exportRows(cfg, rows) {
   ws['!autofilter'] = { ref: XLSX.utils.encode_range({ s: { r: 0, c: 0 }, e: { r: Math.max(0, aoa.length - 1), c: cols.length - 1 } }) };
   const wb = XLSX.utils.book_new();
   XLSX.utils.book_append_sheet(wb, ws, (cfg.sheet || 'Reporte').slice(0, 31));
+  for (const x of extraSheets) XLSX.utils.book_append_sheet(wb, XLSX.utils.aoa_to_sheet(x.aoa), x.name.slice(0, 31));
   const meta = cfg.app?.exportMeta ? cfg.app.exportMeta(cfg.title || cfg.exportName, rows.length) : null;
   if (meta) XLSX.utils.book_append_sheet(wb, XLSX.utils.aoa_to_sheet(meta), 'Filtros y notas');
   const d = new Date();

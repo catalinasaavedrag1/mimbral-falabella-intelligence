@@ -1,99 +1,42 @@
-// Oportunidades comerciales por SKU, clasificaciones de cada módulo y priorización transparente.
-// Regla general: un hecho observado en el Excel es «confirmado»; una causa o una acción que depende de datos
-// que el archivo no trae (inventario, publicación, costos, dimensiones, visitas) es «por validar».
+// Recomendaciones por SKU para el Centro de decisiones y el Plan de acción.
+// Cada recomendación declara qué información usó, qué regla aplicó, qué falta y qué debe validar quien la use:
+//   · nivel «respaldada»: el hecho está en los datos cargados (p. ej. cancelaciones por falta de stock);
+//   · «candidato»: la acción depende de datos que no están (inventario, publicación, costos, visitas);
+//   · «insuficiente»: el volumen o el histórico no alcanzan para concluir.
+// La confianza (Alta/Media/Baja) se informa aparte de la prioridad.
 
-import { clamp01, percentile, fmtInt, fmtPct, fmtMoney, dayLabel } from './util.js';
+import { fmtInt, fmtPct, fmtMoney, dayLabel } from './util.js';
+import { fbfStrategy } from './fbf.js';
+import { TEND_CRECE, TEND_CAE } from './trends.js';
+import { priceInfo } from './prices.js';
+import { scoreAll } from './priority.js';
 
-// Filtros rápidos de la pantalla de inicio (acción a ejecutar).
-export const FILTROS = {
+// Preguntas del Centro de decisiones (filtros rápidos).
+export const PREGUNTAS = {
+  hoy: 'Trabajar hoy',
   enviar_fbf: 'Enviar a FBF',
   reponer_fbf: 'Reponer FBF',
-  recuperar: 'Recuperar ventas',
-  potenciar_falabella: 'Potenciar Falabella',
-  potenciar_sodimac: 'Potenciar Sodimac',
-  revisar_stock: 'Revisar stock',
+  dejar_enviar: 'Dejar de enviar a FBF',
+  retirar_fbf: 'Evaluar retiro de FBF',
+  creciendo: 'Creciendo',
+  decreciendo: 'Decreciendo',
+  dejaron: 'Dejaron de vender',
+  perdiendo: 'Perdiendo oportunidades',
+  potenciar_falabella: 'Potenciar en Falabella',
+  potenciar_sodimac: 'Potenciar en Sodimac',
   revisar_precio: 'Revisar precio',
-  revisar_publicacion: 'Revisar publicación',
-  revisar_logistica: 'Revisar problemas logísticos',
-  crecimiento: 'Aprovechar crecimiento',
+  publicidad: 'Requieren publicidad',
+  operacional: 'Problemas operacionales',
 };
+export const FILTROS = PREGUNTAS;
 
-// Orden de severidad para desempatar la oportunidad principal.
-const SEVERIDAD = ['cancel_stock', 'dejo', 'fbf_reponer', 'cayo', 'cancel_logistica', 'cancel_precio', 'fbf_comenzar', 'fbf_aumentar',
-  'canal_sodimac', 'canal_falabella', 'precio_canal', 'pub_inactiva', 'precio_competencia', 'emergente', 'subio', 'devoluciones', 'cancel_cliente', 'precio_cambio', 'roas_bajo'];
-
-// ---------------- FBF ----------------
-export const FBF_CLASES = {
-  comenzar: 'Comenzar a enviar a FBF',
-  aumentar: 'Aumentar participación FBF',
-  reponer: 'Evaluar reposición FBF',
-  baja_rotacion: 'Baja rotación: revisar',
-  mantener_ds: 'Mantener en Dropshipping',
-  mantener_fbf: 'Mantener en FBF',
+// Tipos de acción del Plan de acción comercial.
+export const PLAN_TIPOS = {
+  envios_fbf: 'Envíos FBF', reposicion: 'Reposición', reduccion: 'Reducción', retiro: 'Retiro', precios: 'Precios',
+  publicidad: 'Publicidad', publicaciones: 'Publicaciones', inventario: 'Inventario', logistica: 'Logística', recuperacion: 'Recuperación de ventas',
 };
-
-export function fbfClass(s, ctx, R, ex) {
-  if (s.u <= 0) return null;
-  const F = R.fbf;
-  const dias = ctx.diasRango;
-  const fbfRate = s.fbfU / dias;
-  const inv = ex?.invFbf?.get(s.sku);
-  const sap = ex?.invSap?.get(s.sku);
-  const razones = [];
-  let cls;
-  const creciendo = s.prev.u > 0 && s.cur.u > s.prev.u;
-  const fbfCae = s.fbfPrev >= F.minPrevFbf && s.fbfCur <= s.fbfPrev * (1 + F.caidaFbf);
-  const fbfQuieto = s.fbfU > 0 && s.diasSinFbf !== null && s.diasSinFbf >= F.diasSinFbf && s.dsCur > 0;
-  if (s.fbfU === 0 && s.dsU >= F.minUnidadesDs) {
-    cls = 'comenzar';
-    razones.push(`Alta demanda y ninguna venta mediante FBF (${fmtInt(s.dsU)} u. en Dropshipping)`);
-    if (creciendo) razones.push(`demanda creciente (${fmtInt(s.prev.u)} → ${fmtInt(s.cur.u)} u.)`);
-  } else if (s.fbfU > 0 && (fbfCae || fbfQuieto)) {
-    cls = 'reponer';
-    if (fbfCae) razones.push(`Disminución de ventas mediante FBF (${fmtInt(s.fbfPrev)} → ${fmtInt(s.fbfCur)} u.)`);
-    if (fbfQuieto) razones.push(`${s.diasSinFbf} días sin ventas FBF mientras Dropshipping sigue vendiendo`);
-  } else if (s.fbfU > 0 && s.fbfShare < F.participacionBaja && s.dsU >= F.minUnidadesDs) {
-    cls = 'aumentar';
-    razones.push(`Alta concentración de ventas en Dropshipping (${fmtPct(1 - s.fbfShare)} de las unidades)`);
-    if (creciendo) razones.push('demanda creciente');
-  } else if (s.fbfU > 0 && fbfRate < F.rotacionBaja) {
-    cls = 'baja_rotacion';
-    razones.push(`Baja rotación histórica en FBF (${fmtInt(s.fbfU)} u. en ${dias} días)`);
-  } else if (s.fbfU === 0) {
-    cls = 'mantener_ds';
-    razones.push(`Demanda baja para FBF (${fmtInt(s.dsU)} u. en ${dias} días)`);
-  } else {
-    cls = 'mantener_fbf';
-    razones.push(`FBF concentra ${fmtPct(s.fbfShare)} de las unidades`);
-  }
-  // Inventario (si se cargó): cobertura y cantidad sugerida.
-  let cobertura = null, sugerido = null, validado = false;
-  const rateRef = cls === 'comenzar' || cls === 'aumentar' ? s.rate : Math.max(fbfRate, 0);
-  if (inv) {
-    validado = true;
-    cobertura = rateRef > 0 ? inv.stock / rateRef : null;
-    if (['comenzar', 'aumentar', 'reponer'].includes(cls)) {
-      sugerido = Math.max(0, Math.ceil(rateRef * F.diasObjetivo - inv.stock));
-      if (sap && Number.isFinite(sap.stock)) sugerido = Math.min(sugerido, Math.max(0, Math.floor(sap.stock)));
-      if (cls === 'reponer') {
-        if (inv.stock <= 0) razones.push('inventario FBF en 0 (archivo cargado)');
-        else if (cobertura !== null && cobertura >= F.coberturaMin) razones.push(`cobertura FBF de ${Math.round(cobertura)} días: no urge reponer`);
-      }
-    }
-  }
-  const faltan = [];
-  if (!inv) faltan.push('inventario FBF');
-  if (!ex?.dims?.get(s.sku)) faltan.push('dimensiones');
-  if (!ex?.costos?.get(s.sku)) faltan.push('costos');
-  const dim = ex?.dims?.get(s.sku);
-  if (dim && dim.voluminoso && ['comenzar', 'aumentar'].includes(cls)) razones.push('producto voluminoso o pesado: validar con FBF');
-  return {
-    cls, label: FBF_CLASES[cls], razon: razones.join('; '), fbfRate, cobertura, sugerido,
-    stockFbf: inv ? inv.stock : null, stockSap: sap ? sap.stock : null,
-    validacion: faltan.length ? `Requiere validación: sin ${faltan.join(', ')}` : 'Datos de validación cargados',
-    validado: validado && !faltan.length,
-  };
-}
+export const EJES = { comercial: 'Oportunidad comercial', fbf: 'Oportunidad FBF', inventario: 'Riesgo de inventario', recuperacion: 'Recuperación de ventas', operacional: 'Riesgo operacional' };
+export const NIVELES = { respaldada: 'Acción respaldada por datos', candidato: 'Candidato para evaluación', insuficiente: 'Información insuficiente' };
 
 // ---------------- Recuperación ----------------
 export const REC_SEGMENTOS = {
@@ -180,142 +123,156 @@ export function channelInfo(s, R) {
   return { tags, principal: tags[0], difPrecio, vF, vS, divergencia, gap: Math.abs(s.sodU - s.falU) };
 }
 
-// ---------------- Oportunidades consolidadas ----------------
+// ---------------- Recomendaciones consolidadas ----------------
 
-function opp(tipo, label, accion, filtro, confirmada, evidencia) {
-  return { tipo, label, accion, filtro, confirmada, evidencia, peso: 0 };
+const CONF = ['Baja', 'Media', 'Alta'];
+function confFor(s, ctx, { tendencia = false, faltan = [] } = {}) {
+  let c = s.u >= 10 && s.diasConVenta >= 5 ? 2 : s.u >= 5 ? 1 : 0;
+  if (tendencia && ctx.W.prevConDatos < ctx.W.prevDias) c = Math.max(0, c - 1);
+  if (faltan.length) c = Math.min(c, 1);
+  return CONF[c];
 }
+
+function rec(tipo, o) {
+  const nivel = o.nivel || 'candidato';
+  return {
+    tipo, label: o.label, accion: o.accion, filtro: o.filtro || null, filtros: o.filtros || (o.filtro ? [o.filtro] : []), eje: o.eje, plan: o.plan,
+    nivel, confirmada: nivel === 'respaldada', confianza: o.confianza || 'Media', evidencia: o.evidencia || '', regla: o.regla || '',
+    datos: o.datos || 'Pedidos (Excel)', faltan: o.faltan || [], validar: o.validar || '', impacto: Number.isFinite(o.impacto) ? Math.max(0, o.impacto) : null,
+    impactoTxt: o.impactoTxt || '', peso: 0,
+  };
+}
+
+const FBF_REC = {
+  comenzar: { accion: 'Evaluar envío a FBF', filtro: 'enviar_fbf', eje: 'fbf', plan: 'envios_fbf' },
+  aumentar: { accion: 'Evaluar aumentar inventario FBF', filtro: 'enviar_fbf', eje: 'fbf', plan: 'envios_fbf' },
+  reponer: { accion: 'Reponer FBF', filtro: 'reponer_fbf', eje: 'inventario', plan: 'reposicion' },
+  reducir: { accion: 'Reducir próximo envío a FBF', filtro: 'dejar_enviar', eje: 'inventario', plan: 'reduccion' },
+  suspender: { accion: 'Suspender reposición FBF', filtro: 'dejar_enviar', eje: 'inventario', plan: 'reduccion' },
+  retiro: { accion: 'Evaluar retiro de FBF', filtro: 'retirar_fbf', eje: 'inventario', plan: 'retiro' },
+  migrar: { accion: 'Evaluar migrar a Dropshipping', filtro: 'retirar_fbf', eje: 'inventario', plan: 'retiro' },
+};
 
 export function detect(s, ctx, R, ex) {
   const out = [];
   const W = ctx.W;
   const per = `${dayLabel(W.prev.a)}–${dayLabel(W.prev.b)} vs ${dayLabel(W.cur.a)}–${dayLabel(W.cur.b)}`;
-  const fb = fbfClass(s, ctx, R, ex);
+  const pp = s.ppProm || (s.prev.u ? s.prev.m / s.prev.u : 0);
+  const tr = s.tr;
+  // FBF
+  const fb = fbfStrategy(s, ctx, R, ex);
   s.fbf = fb;
-  if (fb) {
-    if (fb.cls === 'comenzar') out.push(opp('fbf_comenzar', 'Demanda sólo en Dropshipping', 'Evaluar envío a FBF', 'enviar_fbf', false, `${fb.razon}. ${fb.validacion}.`));
-    if (fb.cls === 'aumentar') out.push(opp('fbf_aumentar', 'Concentración en Dropshipping', 'Evaluar aumentar stock en FBF', 'enviar_fbf', false, `${fb.razon}. ${fb.validacion}.`));
-    if (fb.cls === 'reponer') {
-      const conf = fb.stockFbf !== null && (fb.stockFbf <= 0 || (fb.cobertura !== null && fb.cobertura < R.fbf.coberturaMin));
-      out.push(opp('fbf_reponer', 'Caída de ventas en FBF', conf ? 'Reponer FBF' : 'Evaluar reposición FBF', 'reponer_fbf', conf, `${fb.razon}.${conf ? '' : ' Sin ventas no implica sin stock: confirmar inventario FBF.'}`));
-    }
+  if (fb && FBF_REC[fb.cls]) {
+    const m = FBF_REC[fb.cls];
+    const v30 = fb.dF * 30 * pp;
+    out.push(rec(`fbf_${fb.cls}`, {
+      ...m, label: fb.label, nivel: fb.nivel, confianza: fb.confianza,
+      evidencia: `${fb.razon}.${fb.sugerido !== null ? ` Cantidad sugerida: ${fmtInt(fb.sugerido)} u.` : ''}`,
+      regla: fb.regla, datos: ['Pedidos (Excel)', fb.inv ? 'Inventario FBF' : null, fb.stockSap !== null ? 'Stock Mimbral' : null].filter(Boolean).join(', '),
+      faltan: fb.faltan, validar: fb.validar,
+      impacto: ['retiro', 'reducir', 'suspender', 'migrar'].includes(fb.cls) ? (fb.exceso && s.ppProm ? fb.exceso * s.ppProm : null) : v30,
+      impactoTxt: ['retiro', 'reducir', 'suspender', 'migrar'].includes(fb.cls) ? (fb.exceso ? 'valor de venta del inventario sobre el objetivo' : 'sin inventario cargado no se estima') : 'venta proyectada a 30 días por FBF (no es venta incremental)',
+    }));
   }
+  // Recuperación (período de comparación elegido)
   const seg = recSegments(s, R);
   s.rec = seg;
   s.recAct = recAction(s, seg, R, ex);
-  if (seg.includes('dejo')) out.push(opp('dejo', 'Dejó de vender', s.recAct.accion, s.recAct.accion.startsWith('Revisar stock') ? 'revisar_stock' : 'revisar_publicacion', s.recAct.confirmada, `${s.prev.u} → 0 u. (${per}); ${s.diasSinVenta ?? '—'} días sin ventas. ${s.recAct.evidencia}.`));
-  else if (seg.includes('cayo')) out.push(opp('cayo', 'Caída de ventas', s.recAct.accion, 'recuperar', s.recAct.confirmada, `${s.prev.u} → ${s.cur.u} u. (${fmtPct(s.var, 0, true)}), ${fmtMoney(s.dif)} (${per}). ${s.recAct.evidencia}.`));
-  else if (seg.includes('cayo_ds') && s.dif < 0 && !out.some((o) => o.tipo === 'fbf_reponer')) out.push(opp('cayo', 'Caída en Dropshipping', s.recAct.accion, 'recuperar', s.recAct.confirmada, `Dropshipping ${s.dsPrev} → ${s.dsCur} u. (${per}). ${s.recAct.evidencia}.`));
-  if (seg.includes('emergente')) out.push(opp('emergente', 'Demanda emergente', s.recAct.accion, 'crecimiento', true, `0 → ${s.cur.u} u. (${per}). Puede ser reactivación; no implica publicación nueva.`));
-  else if (seg.includes('subio')) out.push(opp('subio', 'Ventas en aumento', s.recAct.accion, 'crecimiento', true, `${s.prev.u} → ${s.cur.u} u. (${fmtPct(s.var, 0, true)}) (${per}).`));
-  if (s.cambioPrecio !== null && s.cambioPrecio >= R.recuperacion.cambioPrecio && (seg.includes('cayo') || seg.includes('dejo'))) {
-    out.push(opp('precio_cambio', 'Subió el precio y bajó la venta', 'Revisar precio', 'revisar_precio', false, `Precio unitario promedio ${fmtMoney(s.prevPu)} → ${fmtMoney(s.curPu)} (${fmtPct(s.cambioPrecio, 1, true)}). Coincidencia, no causa demostrada.`));
+  const recBase = { eje: 'recuperacion', plan: 'recuperacion', nivel: s.recAct.confirmada ? 'respaldada' : 'candidato', regla: `≥ ${R.recuperacion.minPrevias} u. en el período anterior y caída ≥ ${fmtPct(-R.recuperacion.caida)} (o 0 u.) en el actual`,
+    validar: 'stock, estado de la publicación y precio en ambos canales', faltan: [!ex.cargados.publicaciones && 'estado de publicaciones', !ex.cargados.inv_fbf && !ex.cargados.inv_sap && 'inventario'].filter(Boolean) };
+  if (seg.includes('dejo')) out.push(rec('dejo', { ...recBase, label: 'Dejó de vender', accion: s.recAct.accion, filtros: ['dejaron', s.recAct.accion.startsWith('Revisar stock') ? 'perdiendo' : null].filter(Boolean),
+    confianza: confFor(s, ctx, { tendencia: true, faltan: recBase.faltan }),
+    evidencia: `${s.prev.u} → 0 u. (${per}); ${s.diasSinVenta ?? '—'} días sin ventas. ${s.recAct.evidencia}.`, impacto: -s.dif, impactoTxt: 'venta del período anterior que no se repitió' }));
+  else if (seg.includes('cayo')) out.push(rec('cayo', { ...recBase, label: 'Caída de ventas', accion: s.recAct.accion, filtros: ['decreciendo'],
+    confianza: confFor(s, ctx, { tendencia: true, faltan: recBase.faltan }),
+    evidencia: `${s.prev.u} → ${s.cur.u} u. (${fmtPct(s.var, 0, true)}), ${fmtMoney(s.dif)} (${per}). ${s.recAct.evidencia}.`, impacto: -s.dif, impactoTxt: 'diferencia de venta entre períodos' }));
+  else if (seg.includes('cayo_ds') && s.dif < 0 && !['reponer'].includes(fb?.cls)) out.push(rec('cayo', { ...recBase, label: 'Caída en Dropshipping', accion: s.recAct.accion, filtros: ['decreciendo'],
+    confianza: confFor(s, ctx, { tendencia: true, faltan: recBase.faltan }),
+    evidencia: `Dropshipping ${s.dsPrev} → ${s.dsCur} u. (${per}). ${s.recAct.evidencia}.`, impacto: -s.dif, impactoTxt: 'diferencia de venta entre períodos' }));
+  // Tendencia (motor multi-horizonte)
+  if (tr) {
+    const difM = tr.h[14]?.difM ?? tr.h[7]?.difM ?? null;
+    if (TEND_CRECE.includes(tr.cls)) {
+      const sinFbf = s.fbfU === 0;
+      out.push(rec('crecimiento', { label: tr.label, accion: sinFbf ? 'Asegurar stock y evaluar FBF' : 'Asegurar stock y visibilidad', filtros: ['creciendo'], eje: 'comercial', plan: 'inventario',
+        nivel: 'respaldada', confianza: confFor(s, ctx, { tendencia: true }), evidencia: tr.razon, regla: `Clasificación de tendencia (umbrales en Parámetros › Tendencias)`,
+        validar: 'que el stock disponible cubra el alza', faltan: ex.cargados.inv_sap || ex.cargados.inv_fbf ? [] : ['inventario'],
+        impacto: difM !== null ? Math.max(0, difM) : null, impactoTxt: 'alza de venta equivalente entre períodos' }));
+      if (['acelerado', 'sostenido'].includes(tr.cls) && !ex.ads?.get(s.sku)) out.push(rec('ads_candidato', { label: 'Candidato a publicidad', accion: 'Auditar visibilidad y evaluar publicidad', filtros: ['publicidad'], eje: 'comercial', plan: 'publicidad',
+        nivel: 'candidato', confianza: 'Baja', evidencia: `${tr.label}: ${tr.razon}. Sin datos de visitas ni publicidad no se puede afirmar que la necesite.`, regla: 'Crecimiento acelerado o sostenido sin datos publicitarios cargados',
+        validar: 'visitas, conversión, inventario y margen antes de invertir', faltan: ['visitas y conversión', 'publicidad'], impacto: null }));
+    } else if (TEND_CAE.includes(tr.cls) && !seg.includes('dejo') && !seg.includes('cayo')) {
+      out.push(rec('decrecimiento', { label: tr.label, accion: tr.cls === 'sin_ventas' ? 'Revisar publicación y stock' : 'Revisar precio, stock y publicación', filtros: [tr.cls === 'sin_ventas' ? 'dejaron' : 'decreciendo'], eje: 'recuperacion', plan: 'recuperacion',
+        nivel: 'candidato', confianza: confFor(s, ctx, { tendencia: true, faltan: ['causa'] }), evidencia: `${tr.razon}. Causa no determinada con estos datos.`, regla: 'Clasificación de tendencia (umbrales en Parámetros › Tendencias)',
+        validar: 'stock, publicación, precio y competencia', faltan: recBase.faltan, impacto: difM !== null ? Math.max(0, -difM) : null, impactoTxt: 'caída de venta equivalente entre períodos' }));
+    }
   }
+  if (s.cambioPrecio !== null && s.cambioPrecio >= R.recuperacion.cambioPrecio && (seg.includes('cayo') || seg.includes('dejo'))) {
+    out.push(rec('precio_cambio', { label: 'Subió el precio y bajó la venta', accion: 'Revisar precio', filtros: ['revisar_precio'], eje: 'comercial', plan: 'precios', nivel: 'candidato', confianza: 'Media',
+      evidencia: `Precio unitario promedio ${fmtMoney(s.prevPu)} → ${fmtMoney(s.curPu)} (${fmtPct(s.cambioPrecio, 1, true)}). Coincidencia, no causa demostrada.`, regla: `Cambio de precio ≥ ${fmtPct(R.recuperacion.cambioPrecio)} con caída de ventas`,
+      validar: 'precio de la competencia y elasticidad', faltan: ex.cargados.competencia ? [] : ['precios de competencia'], impacto: -s.dif, impactoTxt: 'diferencia de venta entre períodos' }));
+  }
+  // Canales
   const ch = channelInfo(s, R);
   s.ch = ch;
+  const canalBase = { eje: 'comercial', plan: 'publicaciones', nivel: 'candidato', validar: 'publicación, precio y visibilidad en el otro canal', faltan: ex.cargados.publicaciones ? [] : ['estado de publicaciones'] };
   if (ch.tags.includes('sodimac_mayor') || ch.tags.includes('solo_sodimac')) {
     const solo = ch.tags.includes('solo_sodimac');
-    out.push(opp('canal_sodimac', solo ? 'Ventas sólo en Sodimac' : 'Mayor demanda en Sodimac', 'Potenciar Falabella', 'potenciar_falabella', false,
-      `Sodimac ${s.sodU} u. vs Falabella ${s.falU} u. ${solo ? 'Sin ventas en Falabella no implica que no esté publicado: verificar publicación y visibilidad.' : 'Verificar publicación, precio y visibilidad en Falabella.'}`));
+    out.push(rec('canal_sodimac', { ...canalBase, label: solo ? 'Ventas sólo en Sodimac' : 'Mayor demanda en Sodimac', accion: 'Potenciar Falabella', filtros: ['potenciar_falabella'], confianza: confFor(s, ctx, { faltan: canalBase.faltan }),
+      evidencia: `Sodimac ${s.sodU} u. vs Falabella ${s.falU} u. ${solo ? 'Sin ventas en Falabella no implica que no esté publicado.' : ''}`.trim(), regla: solo ? `≥ ${R.canales.minExclusivo} u. sólo en Sodimac` : `Sodimac ≥ ${fmtPct(R.canales.dominio)} de las unidades`,
+      impacto: s.sodM, impactoTxt: 'venta del SKU en Sodimac (referencia)' }));
   }
   if (ch.tags.includes('falabella_mayor') || ch.tags.includes('solo_falabella')) {
     const solo = ch.tags.includes('solo_falabella');
-    out.push(opp('canal_falabella', solo ? 'Ventas sólo en Falabella' : 'Mayor demanda en Falabella', 'Potenciar Sodimac', 'potenciar_sodimac', false,
-      `Falabella ${s.falU} u. vs Sodimac ${s.sodU} u. ${solo ? 'Sin ventas en Sodimac no implica que no esté publicado: verificar publicación y visibilidad.' : 'Verificar publicación, precio y visibilidad en Sodimac.'}`));
+    out.push(rec('canal_falabella', { ...canalBase, label: solo ? 'Ventas sólo en Falabella' : 'Mayor demanda en Falabella', accion: 'Potenciar Sodimac', filtros: ['potenciar_sodimac'], confianza: confFor(s, ctx, { faltan: canalBase.faltan }),
+      evidencia: `Falabella ${s.falU} u. vs Sodimac ${s.sodU} u. ${solo ? 'Sin ventas en Sodimac no implica que no esté publicado.' : ''}`.trim(), regla: solo ? `≥ ${R.canales.minExclusivo} u. sólo en Falabella` : `Falabella ≥ ${fmtPct(R.canales.dominio)} de las unidades`,
+      impacto: s.falM, impactoTxt: 'venta del SKU en Falabella (referencia)' }));
   }
   if (ch.tags.includes('dif_precio')) {
     const caro = ch.difPrecio > 0 ? 'Falabella' : 'Sodimac';
-    out.push(opp('precio_canal', `Precio distinto entre canales (${fmtPct(Math.abs(ch.difPrecio), 0)})`, 'Revisar precio', 'revisar_precio', true,
-      `Precio unitario promedio Falabella ${fmtMoney(s.falPu)} y Sodimac ${fmtMoney(s.sodPu)}; más caro en ${caro}.`));
+    out.push(rec('precio_canal', { label: `Precio distinto entre canales (${fmtPct(Math.abs(ch.difPrecio), 0)})`, accion: 'Revisar precio', filtros: ['revisar_precio'], eje: 'comercial', plan: 'precios', nivel: 'respaldada', confianza: confFor(s, ctx),
+      evidencia: `Precio unitario promedio Falabella ${fmtMoney(s.falPu)} y Sodimac ${fmtMoney(s.sodPu)}; más caro en ${caro}.`, regla: `Diferencia ≥ ${fmtPct(R.canales.difPrecio)} entre canales`, validar: 'si la diferencia es una decisión comercial',
+      impacto: Math.min(s.falM, s.sodM), impactoTxt: 'venta en el canal de menor venta' }));
   }
+  // Cancelaciones y devoluciones
   const g = s.canc.grupo;
-  if (g.stock?.u) out.push(opp('cancel_stock', 'Cancelaciones por falta de stock', 'Revisar stock', 'revisar_stock', true, `${g.stock.u} u. canceladas por «Out of stock» (${fmtMoney(g.stock.m)}).`));
-  if (g.precio?.u) out.push(opp('cancel_precio', 'Cancelaciones por precio', 'Revisar precio', 'revisar_precio', true, `${g.precio.u} u. canceladas por precio, descuento o cuotas (${fmtMoney(g.precio.m)}).`));
+  if (g.stock?.u) out.push(rec('cancel_stock', { label: 'Cancelaciones por falta de stock', accion: 'Revisar stock', filtros: ['perdiendo'], eje: 'inventario', plan: 'inventario', nivel: 'respaldada', confianza: confFor(s, ctx),
+    evidencia: `${g.stock.u} u. canceladas por «Out of stock» (${fmtMoney(g.stock.m)}).`, regla: 'Motivo de cancelación «Out of stock» en el Excel', validar: 'sincronización de stock entre Mimbral y el marketplace', impacto: g.stock.m, impactoTxt: 'valor cancelado por falta de stock (no es pérdida contable)' }));
+  if (g.precio?.u) out.push(rec('cancel_precio', { label: 'Cancelaciones por precio', accion: 'Revisar precio', filtros: ['revisar_precio', 'perdiendo'], eje: 'comercial', plan: 'precios', nivel: 'respaldada', confianza: confFor(s, ctx),
+    evidencia: `${g.precio.u} u. canceladas por precio, descuento o cuotas (${fmtMoney(g.precio.m)}).`, regla: 'Motivos de cancelación de precio en el Excel', validar: 'precio publicado y condiciones de pago', impacto: g.precio.m, impactoTxt: 'valor cancelado' }));
   const logU = (g.atraso?.u || 0) + (g.logistica?.u || 0), logM = (g.atraso?.m || 0) + (g.logistica?.m || 0);
-  if (logU) out.push(opp('cancel_logistica', 'Cancelaciones por atraso o entrega', 'Revisar problemas logísticos', 'revisar_logistica', true, `${logU} u. canceladas por atraso, no entrega o retorno a origen (${fmtMoney(logM)}).`));
-  if ((g.cliente?.u || 0) >= R.cancelaciones.minCliente) out.push(opp('cancel_cliente', 'Cancelaciones del cliente', 'Revisar ficha del producto', 'revisar_publicacion', false, `${g.cliente.u} u. canceladas por el cliente (arrepentimiento, cambio de datos, no retiro). Revisar si la ficha genera expectativas erróneas.`));
-  if (s.dev.u) out.push(opp('devoluciones', 'Devoluciones', 'Revisar causa de devoluciones', 'revisar_logistica', true, `${s.dev.u} u. devueltas (${fmtMoney(s.dev.m)}). El archivo no informa el motivo.`));
+  if (logU) out.push(rec('cancel_logistica', { label: 'Cancelaciones por atraso o entrega', accion: 'Revisar problemas logísticos', filtros: logU >= 2 ? ['operacional'] : [], eje: 'operacional', plan: 'logistica', nivel: 'respaldada', confianza: confFor(s, ctx),
+    evidencia: `${logU} u. canceladas por atraso, no entrega o retorno a origen (${fmtMoney(logM)}).`, regla: 'Motivos de atraso y logística en el Excel', validar: 'tiempos de preparación y operador', impacto: logM, impactoTxt: 'valor cancelado' }));
+  if ((g.cliente?.u || 0) >= R.cancelaciones.minCliente) out.push(rec('cancel_cliente', { label: 'Cancelaciones del cliente', accion: 'Revisar ficha del producto', filtros: [], eje: 'operacional', plan: 'publicaciones', nivel: 'candidato', confianza: confFor(s, ctx),
+    evidencia: `${g.cliente.u} u. canceladas por el cliente (arrepentimiento, cambio de datos, no retiro).`, regla: `≥ ${R.cancelaciones.minCliente} u. canceladas por el cliente`, validar: 'si la ficha genera expectativas erróneas', impacto: g.cliente.m, impactoTxt: 'valor cancelado' }));
+  if (s.dev.u) out.push(rec('devoluciones', { label: 'Devoluciones', accion: 'Revisar causa de devoluciones', filtros: s.dev.u >= 2 ? ['operacional'] : [], eje: 'operacional', plan: 'logistica', nivel: 'respaldada', confianza: confFor(s, ctx),
+    evidencia: `${s.dev.u} u. devueltas (${fmtMoney(s.dev.m)}). El archivo no informa el motivo.`, regla: 'Estado «Devoluciones» en el Excel', validar: 'motivo de la devolución', faltan: ['motivo de devolución'], impacto: s.dev.m, impactoTxt: 'valor devuelto' }));
   // Datos complementarios
   const pub = ex?.pubs?.get(s.sku);
-  if (pub && pub.inactiva && !seg.includes('dejo')) out.push(opp('pub_inactiva', 'Publicación inactiva', 'Reactivar publicación', 'revisar_publicacion', true, `Estado «${pub.estado}» en el archivo de publicaciones.`));
-  const comp = ex?.comp?.get(s.sku);
-  if (comp && s.puProm && comp.precio > 0 && (s.puProm - comp.precio) / comp.precio >= R.recuperacion.cambioPrecio) {
-    out.push(opp('precio_competencia', 'Precio sobre la competencia', 'Revisar precio', 'revisar_precio', true, `Precio promedio ${fmtMoney(s.puProm)} vs competencia ${fmtMoney(comp.precio)} (${fmtPct((s.puProm - comp.precio) / comp.precio, 0, true)}).`));
-  }
+  if (pub && pub.inactiva && !seg.includes('dejo')) out.push(rec('pub_inactiva', { label: 'Publicación inactiva', accion: 'Reactivar publicación', filtros: ['perdiendo'], eje: 'comercial', plan: 'publicaciones', nivel: 'respaldada', confianza: 'Alta',
+    evidencia: `Estado «${pub.estado}» en el archivo de publicaciones.`, datos: 'Publicaciones', regla: 'Estado inactivo en el archivo de publicaciones', validar: 'motivo de la inactivación', impacto: s.prev.m || s.m, impactoTxt: 'venta de referencia del SKU' }));
+  const pi = priceInfo(s, ctx, R, ex);
+  s.precio = pi;
+  for (const p of pi.recs) out.push(rec(p.tipo, { ...p, filtros: ['revisar_precio'], eje: 'comercial', plan: 'precios' }));
   const ads = ex?.ads?.get(s.sku);
-  if (ads && Number.isFinite(ads.roas) && ads.roas < 3) out.push(opp('roas_bajo', 'Publicidad con ROAS bajo', 'Revisar publicidad', 'revisar_publicacion', true, `ROAS ${ads.roas.toFixed(1)} según el archivo de publicidad.`));
+  if (ads && Number.isFinite(ads.roas) && ads.roas < R.publicidad.roasMin) out.push(rec('roas_bajo', { label: 'Publicidad poco rentable', accion: 'Revisar publicidad', filtros: ['publicidad'], eje: 'comercial', plan: 'publicidad', nivel: 'respaldada', confianza: 'Alta',
+    evidencia: `ROAS ${ads.roas.toFixed(1)} según el archivo de publicidad (mínimo ${R.publicidad.roasMin}).`, datos: 'Publicidad', regla: `ROAS < ${R.publicidad.roasMin}`, validar: 'atribución y margen', impacto: ads.inversion, impactoTxt: 'inversión publicitaria' }));
   return out;
 }
 
-// Puntaje transparente 0-100 y prioridad. Las referencias (P90) salen del propio archivo.
-export function scoreAll(list, ctx, R) {
-  const withOpp = list.filter((s) => s.opps.length);
-  const drops = list.filter((s) => s.dif < 0).map((s) => -s.dif);
-  const cancels = list.filter((s) => s.canc.m > 0).map((s) => s.canc.m);
-  const gaps = list.filter((s) => s.ch?.gap > 0).map((s) => s.ch.gap);
-  const dsU = list.filter((s) => s.dsU > 0).map((s) => s.dsU);
-  const fbfPrev = list.filter((s) => s.fbfPrev > 0).map((s) => s.fbfPrev);
-  const ref = {
-    caida: Math.max(1, percentile(drops, 0.9)), cancel: Math.max(1, percentile(cancels, 0.9)), gap: Math.max(1, percentile(gaps, 0.9)),
-    ds: Math.max(1, percentile(dsU, 0.9)), fbfPrev: Math.max(1, percentile(fbfPrev, 0.9)),
-  };
-  const ventas = list.filter((s) => s.m > 0).map((s) => s.m).sort((a, b) => a - b);
-  const rank = (m) => {
-    if (!ventas.length || m <= 0) return 0;
-    let lo = 0, hi = ventas.length;
-    while (lo < hi) { const mid = (lo + hi) >> 1; if (ventas[mid] <= m) lo = mid + 1; else hi = mid; }
-    return lo / ventas.length;
-  };
-  for (const s of list) {
-    const t = new Set(s.opps.map((o) => o.tipo));
-    const c = { caida: 0, demanda: 0, tendencia: 0, cancelado: 0, canales: 0, fbf: 0 };
-    if (!s.opps.length) { s.score = 0; s.componentes = c; s.calidad = 1; s.prioridad = null; continue; }
-    const tieneCaida = t.has('dejo') || t.has('cayo') || t.has('fbf_reponer');
-    if (tieneCaida && s.dif < 0) c.caida = 30 * clamp01(-s.dif / ref.caida);
-    c.demanda = 20 * rank(s.m);
-    if (t.has('dejo') || t.has('cayo')) c.tendencia = 10 * clamp01(Math.abs(s.var ?? 1));
-    else if (t.has('subio')) c.tendencia = 10 * clamp01(s.var ?? 0);
-    else if (t.has('emergente')) c.tendencia = 10 * clamp01(s.cur.u / (3 * R.recuperacion.minEmergente));
-    if (t.has('cancel_stock') || t.has('cancel_precio') || t.has('cancel_logistica') || t.has('cancel_cliente')) c.cancelado = 15 * clamp01(s.canc.m / ref.cancel);
-    if (t.has('canal_sodimac') || t.has('canal_falabella')) c.canales = 10 * clamp01((s.ch?.gap || 0) / ref.gap);
-    if (t.has('precio_canal')) c.canales = Math.max(c.canales, 10 * clamp01(Math.abs(s.ch.difPrecio) / 0.3));
-    if (t.has('fbf_comenzar') || t.has('fbf_aumentar')) c.fbf = 10 * (1 - (s.fbfShare || 0)) * clamp01(s.dsU / ref.ds);
-    if (t.has('fbf_reponer')) c.fbf = Math.max(c.fbf, 10 * clamp01(s.fbfPrev / ref.fbfPrev));
-    let calidad = s.u >= 10 && s.diasConVenta >= 3 ? 1 : s.u >= 5 ? 0.85 : 0.7;
-    const porTendencia = t.has('dejo') || t.has('cayo') || t.has('subio') || t.has('emergente');
-    if (porTendencia && ctx.W.prevConDatos < ctx.W.prevDias) calidad *= 0.85;
-    const bruto = c.caida + c.demanda + c.tendencia + c.cancelado + c.canales + c.fbf;
-    s.componentes = c;
-    s.calidad = calidad;
-    s.score = Math.round(bruto * calidad);
-    s.prioridad = s.score >= R.prioridad.alta ? 'Alta' : s.score >= R.prioridad.media ? 'Media' : 'Baja';
-    // Peso de cada oportunidad = componente que la origina; desempata la severidad.
-    for (const o of s.opps) {
-      o.peso = { dejo: c.caida + c.tendencia, cayo: c.caida + c.tendencia, fbf_reponer: c.fbf + c.caida, fbf_comenzar: c.fbf, fbf_aumentar: c.fbf,
-        canal_sodimac: c.canales, canal_falabella: c.canales, precio_canal: c.canales, cancel_stock: c.cancelado, cancel_precio: c.cancelado,
-        cancel_logistica: c.cancelado, cancel_cliente: c.cancelado * 0.6, subio: c.tendencia, emergente: c.tendencia }[o.tipo] ?? 1;
-    }
-    s.opps.sort((a, b) => b.peso - a.peso || SEVERIDAD.indexOf(a.tipo) - SEVERIDAD.indexOf(b.tipo));
-    s.principal = s.opps[0];
-    s.confirmada = s.principal.confirmada;
-    s.filtros = new Set(s.opps.map((o) => o.filtro));
-    if (s.rec?.includes('dejo') || s.rec?.includes('cayo')) s.filtros.add('recuperar');
-  }
-  return { ref, conOportunidad: withOpp.length };
-}
-
-export function explainScore(s) {
-  if (!s.componentes) return '';
-  const c = s.componentes;
-  const partes = [['caída', c.caida], ['demanda', c.demanda], ['tendencia', c.tendencia], ['cancelado', c.cancelado], ['canales', c.canales], ['FBF', c.fbf]]
-    .filter(([, v]) => v > 0.05).map(([k, v]) => `${k} ${v.toFixed(1)}`);
-  return `${s.score} = (${partes.join(' + ') || '0'}) × calidad ${s.calidad.toFixed(2)}`;
-}
-
-// Ejecuta todo: oportunidades por SKU y puntaje.
+// Ejecuta todo: recomendaciones por SKU, puntajes y filtros del Centro de decisiones.
 export function runOpportunities(ctx, R, ex) {
-  for (const s of ctx.list) s.opps = s.u > 0 || s.prev.u > 0 || s.canc.u > 0 || s.dev.u > 0 ? detect(s, ctx, R, ex) : [];
+  for (const s of ctx.list) s.opps = s.u > 0 || s.prev.u > 0 || s.canc.u > 0 || s.dev.u > 0 || ex.invFbf.get(s.sku) ? detect(s, ctx, R, ex) : [];
   const meta = scoreAll(ctx.list, ctx, R);
   ctx.ref = meta.ref;
+  for (const s of ctx.list) {
+    const f = new Set();
+    for (const o of s.opps) for (const k of o.filtros) f.add(k);
+    if (s.prioridad === 'Alta') f.add('hoy');
+    if (s.tr && TEND_CAE.includes(s.tr.cls) && s.tr.cls !== 'sin_ventas') f.add('decreciendo');
+    if (s.tr && TEND_CRECE.includes(s.tr.cls)) f.add('creciendo');
+    if (s.tr?.cls === 'sin_ventas') f.add('dejaron');
+    s.filtros = f;
+  }
   return ctx;
 }

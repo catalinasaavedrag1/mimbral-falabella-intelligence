@@ -2,40 +2,46 @@
 <html lang="es">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#0B4EA2">
 <title>Mimbral Falabella Intelligence</title>
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%230B4EA2'/%3E%3Cpath d='M8 22V10l8 7 8-7v12' stroke='white' stroke-width='3' fill='none' stroke-linejoin='round'/%3E%3C/svg%3E">
 <style>/*CSS*/</style>
 </head>
 <body>
+<header class="topbar" id="topbar">
+  <button class="tb-btn" id="menuBtn" aria-label="Abrir menú" aria-controls="side" aria-expanded="false">☰</button>
+  <div class="tb-brand"><b>Mimbral</b> <span>Falabella Intelligence</span></div>
+  <button class="tb-btn tb-filt" id="filtBtn" aria-controls="filters" aria-expanded="false" hidden>Filtros<span class="badge" id="filtCount" hidden></span></button>
+</header>
 <div class="app">
-  <aside class="side">
+  <aside class="side" id="side">
     <div class="brand"><b>Mimbral</b><span>Falabella Intelligence</span></div>
-    <nav class="nav" id="nav"></nav>
+    <nav class="nav" id="nav" aria-label="Módulos"></nav>
     <div class="side-foot" id="sideFoot"></div>
   </aside>
+  <div class="side-bg" id="sideBg" hidden></div>
   <div class="main">
     <div class="filters" id="filters" hidden>
-      <button class="btn menu-btn" id="menuBtn" aria-label="Menú">☰</button>
-      <div class="grp"><label>Fechas</label><input type="date" class="ctl" id="fDesde" aria-label="Desde"><input type="date" class="ctl" id="fHasta" aria-label="Hasta">
+      <div class="grp grp-q"><input class="ctl q" id="fQ" type="search" placeholder="Buscar SKU o producto" aria-label="Buscar SKU o producto" enterkeyhint="search"></div>
+      <div class="grp"><label for="fDesde">Fechas</label><input type="date" class="ctl" id="fDesde" aria-label="Desde"><input type="date" class="ctl" id="fHasta" aria-label="Hasta">
         <select class="ctl" id="fPreset" aria-label="Rango rápido"><option value="">Rango…</option><option value="todo">Todo el archivo</option><option value="7">Últimos 7 días</option><option value="14">Últimos 14 días</option><option value="30">Últimos 30 días</option></select></div>
       <div class="grp"><label>Canal</label><div class="seg" id="fCanal"><button data-v="">Todos</button><button data-v="Falabella">Falabella</button><button data-v="Sodimac">Sodimac</button></div></div>
       <div class="grp"><label>Modelo</label><div class="seg" id="fModelo"><button data-v="">Todos</button><button data-v="Dropshipping">Dropshipping</button><button data-v="FBF">FBF</button></div></div>
-      <div class="grp"><label>Modalidad</label><select class="ctl" id="fModalidad"><option value="">Todas</option><option>Regular</option><option>Click &amp; Collect</option><option>Next Day</option><option>Same Day</option></select></div>
-      <div class="grp"><label>Categoría</label><select class="ctl" id="fCategoria"></select></div>
-      <div class="grp"><input class="ctl q" id="fQ" placeholder="Buscar SKU o producto" aria-label="Buscar SKU o producto"></div>
-      <div class="grp"><label>Comparar</label><select class="ctl" id="fVentana"><option value="7">7 días</option><option value="14">14 días</option><option value="20">20 días</option><option value="30">30 días</option><option value="custom">Personalizado</option></select></div>
-      <div class="grp"><label>Base</label><select class="ctl" id="fBase" title="Qué líneas cuentan como venta"><option value="neta">Venta neta</option><option value="entregadas">Sólo entregadas</option><option value="bruta">Bruta</option></select></div>
+      <div class="grp"><label for="fModalidad">Modalidad</label><select class="ctl" id="fModalidad"><option value="">Todas</option><option>Regular</option><option>Click &amp; Collect</option><option>Next Day</option><option>Same Day</option></select></div>
+      <div class="grp"><label for="fCategoria">Categoría</label><select class="ctl" id="fCategoria"></select></div>
+      <div class="grp"><label for="fVentana">Comparar</label><select class="ctl" id="fVentana"><option value="7">7 días</option><option value="14">14 días</option><option value="20">20 días</option><option value="30">30 días</option><option value="custom">Personalizado</option></select></div>
+      <div class="grp"><label for="fBase">Base</label><select class="ctl" id="fBase" title="Qué líneas cuentan como venta"><option value="neta">Venta neta</option><option value="entregadas">Sólo entregadas</option><option value="bruta">Bruta</option></select></div>
       <button class="btn link" id="fClear" hidden>Limpiar filtros</button>
       <button class="btn notes-btn" id="notesBtn" hidden>Notas de datos</button>
-      <div class="grp" id="customRow" hidden style="width:100%"><label>Actual</label><input type="date" class="ctl" id="cActDesde"><input type="date" class="ctl" id="cActHasta"><label style="margin-left:10px">Anterior</label><input type="date" class="ctl" id="cAntDesde"><input type="date" class="ctl" id="cAntHasta"></div>
+      <div class="grp custom-row" id="customRow" hidden><label>Actual</label><input type="date" class="ctl" id="cActDesde" aria-label="Período actual desde"><input type="date" class="ctl" id="cActHasta" aria-label="Período actual hasta"><label>Anterior</label><input type="date" class="ctl" id="cAntDesde" aria-label="Período anterior desde"><input type="date" class="ctl" id="cAntHasta" aria-label="Período anterior hasta"></div>
     </div>
     <div class="panel" id="notesPanel" hidden></div>
     <main class="content" id="content"></main>
   </div>
 </div>
 <div class="drawer-bg" id="drawerBg" hidden></div>
-<aside class="drawer" id="drawer" hidden></aside>
+<aside class="drawer" id="drawer" hidden aria-label="Ficha del producto"></aside>
 <!--DATA-->
 <script>/*XLSX*/</script>
 <script>/*APP*/</script>
