@@ -39,7 +39,7 @@ const page = await context.newPage();
 const errors = [];
 page.on('pageerror', (e) => errors.push(e.message));
 page.on('console', (m) => { if (m.type() === 'error') errors.push(m.text()); });
-const url = 'file://' + join(ROOT, 'dist/web/index.html');
+const url = process.env.MFI_URL || 'file://' + join(ROOT, 'dist/web/index.html');
 const kpiText = (label) => page.evaluate((l) => [...document.querySelectorAll('.kpi')].find((k) => k.querySelector('.l').textContent.trim().toLowerCase() === l.toLowerCase())?.querySelector('.v').textContent.trim(), label);
 const tableSkus = () => page.$$eval('#content .tbl-wrap table.t tbody tr', (trs) => trs.map((tr) => tr.querySelector('.sku')?.firstChild?.textContent.trim()));
 const go = async (v) => { await page.evaluate((v) => { location.hash = '#/' + v; }, v); await page.waitForTimeout(250); };
