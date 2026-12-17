@@ -1,7 +1,7 @@
 // Series diarias densas por SKU, desde el primer día con datos hasta la fecha «hasta».
 // Son la base de las tendencias, el pronóstico, la volatilidad (XYZ) y la ficha.
-// Días «válidos» para medir demanda: se excluyen los días parciales del export (corte a mitad de día),
-// los días atípicos (peak) si la regla lo indica y los días de eventos del calendario comercial.
+// Días «válidos» para medir demanda: se excluyen los días parciales del export (corte a mitad de día), los días
+// que ningún archivo cubre (huecos entre exports), los días atípicos (peak) si la regla lo indica y los días de eventos del calendario comercial.
 
 import { inBase } from './analysis.js';
 import { weekdayOf } from './util.js';
@@ -25,9 +25,37 @@ export function partialDays(rows) {
   return { dias, primeraHora: first, ultimaHora: last };
 }
 
+// Cobertura de uno o varios exports de pedidos. Cada archivo cubre de su primer a su último día.
+//   · sinArchivo: días dentro del rango total que ningún archivo cubre (hueco entre exports): no son días sin
+//     ventas, son días sin datos, y no se usan para medir demanda.
+//   · parciales: bordes de archivo cortados a mitad de día (primer pedido después de las 06:00 o último antes
+//     de las 20:00) que ningún otro archivo completa.
+// @param {{rango?:{desde:number,hasta:number,primeraHora:number,ultimaHora:number}}[]} archivos
+export function coverage(archivos) {
+  const segs = (archivos || []).map((a) => a?.rango).filter((r) => r && Number.isFinite(r.desde) && Number.isFinite(r.hasta));
+  if (!segs.length) return null;
+  const min = Math.min(...segs.map((x) => x.desde)), max = Math.max(...segs.map((x) => x.hasta));
+  const sinArchivo = [];
+  for (let d = min; d <= max; d++) if (!segs.some((x) => d >= x.desde && d <= x.hasta)) sinArchivo.push(d);
+  const parciales = new Set();
+  for (const x of segs) {
+    const otros = segs.filter((o) => o !== x);
+    const inicioCubierto = otros.some((o) => (o.desde < x.desde && o.hasta >= x.desde) || (o.desde === x.desde && o.primeraHora <= 6 * 60));
+    if (x.primeraHora > 6 * 60 && !inicioCubierto) parciales.add(x.desde);
+    const finCubierto = otros.some((o) => (o.hasta > x.hasta && o.desde <= x.hasta) || (o.hasta === x.hasta && o.ultimaHora >= 20 * 60));
+    if (x.hasta !== x.desde && x.ultimaHora < 20 * 60 && !finCubierto) parciales.add(x.hasta);
+  }
+  const huecos = [];
+  for (const d of sinArchivo) {
+    const h = huecos[huecos.length - 1];
+    if (h && h.hasta === d - 1) h.hasta = d; else huecos.push({ desde: d, hasta: d });
+  }
+  return { min, max, sinArchivo, huecos, parciales: [...parciales].sort((a, b) => a - b) };
+}
+
 /**
  * @param {object} ctx  contexto de analyze() (rows ya filtradas, range, hasta, base, atipicos)
- * @param {{excluirAtipicos?:boolean, eventos?:Set<number>, parciales?:number[], censura?:Map<string,Set<number>>}} o
+ * @param {{excluirAtipicos?:boolean, eventos?:Set<number>, parciales?:number[], sinArchivo?:number[], censura?:Map<string,Set<number>>}} o
  */
 export function buildSeries(ctx, o = {}) {
   const a = ctx.range.min, b = ctx.hasta, n = Math.max(0, b - a + 1);
@@ -55,6 +83,7 @@ export function buildSeries(ctx, o = {}) {
   const valid = new Uint8Array(n).fill(1);
   const motivo = new Array(n).fill('');
   for (const d of o.parciales || []) if (d >= a && d <= b) { valid[d - a] = 0; motivo[d - a] = 'día parcial'; }
+  for (const d of o.sinArchivo || []) if (d >= a && d <= b) { valid[d - a] = 0; motivo[d - a] = 'sin archivo'; }
   if (o.excluirAtipicos) for (const d of ctx.atipicos || []) if (d >= a && d <= b) { valid[d - a] = 0; motivo[d - a] ||= 'día atípico'; }
   for (const d of o.eventos || []) if (d >= a && d <= b) { valid[d - a] = 0; motivo[d - a] ||= 'evento comercial'; }
   return { a, b, n, per, tot, valid, motivo, censura: o.censura || new Map(), weekday: (i) => weekdayOf(a + i) };

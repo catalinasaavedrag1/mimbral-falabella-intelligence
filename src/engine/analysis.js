@@ -20,7 +20,7 @@ export function datasetRange(rows) {
 }
 
 // Períodos equivalentes: el actual termina en «hasta»; el anterior son los N días previos.
-export function buildWindows(ventana, hasta, range, custom) {
+export function buildWindows(ventana, hasta, range, custom, sinArchivo = []) {
   let cur, prev, n;
   if (ventana === 'custom' && custom && custom.actDesde != null && custom.actHasta != null && custom.antDesde != null && custom.antHasta != null) {
     cur = { a: Math.min(custom.actDesde, custom.actHasta), b: Math.max(custom.actDesde, custom.actHasta) };
@@ -31,7 +31,12 @@ export function buildWindows(ventana, hasta, range, custom) {
     cur = { a: hasta - n + 1, b: hasta };
     prev = { a: hasta - 2 * n + 1, b: hasta - n };
   }
-  const cov = (w) => Math.max(0, Math.min(w.b, range.max) - Math.max(w.a, range.min) + 1);
+  // Días del período con datos: dentro del rango de los archivos y no en un hueco entre archivos.
+  const cov = (w) => {
+    const a = Math.max(w.a, range.min), b = Math.min(w.b, range.max);
+    if (b < a) return 0;
+    return b - a + 1 - sinArchivo.filter((d) => d >= a && d <= b).length;
+  };
   return {
     n, custom: ventana === 'custom', cur, prev,
     curDias: cur.b - cur.a + 1, prevDias: prev.b - prev.a + 1,
@@ -70,7 +75,8 @@ export function analyze(rows, o) {
   let hasta = Math.min(f.hasta ?? range.max, range.max);
   let desde = Math.max(f.desde ?? range.min, range.min);
   if (desde > hasta) [desde, hasta] = [hasta, desde];
-  const W = buildWindows(o.ventana ?? 7, hasta, range, o.custom);
+  const sinArchivo = o.sinArchivo || [];
+  const W = buildWindows(o.ventana ?? 7, hasta, range, o.custom, sinArchivo);
   const cats = o.cats || new Map();
   const catOf = (sku) => cats.get(sku) || { cat: 'Otros', src: 'Inferida' };
   const q = norm(f.q || '');
@@ -167,7 +173,8 @@ export function analyze(rows, o) {
   // Días atípicos: unidades diarias sobre «atipico» × mediana del rango con datos.
   const dias = [];
   for (let d = range.min; d <= hasta; d++) dias.push({ dn: d, ...(T.daily.get(d) || { u: 0, m: 0, fbf: 0, ds: 0, canc: 0 }) });
-  const med = percentile(dias.map((d) => d.u), 0.5);
+  const sinArch = new Set(sinArchivo);
+  const med = percentile(dias.filter((d) => !sinArch.has(d.dn)).map((d) => d.u), 0.5);
   const factor = o.reglas?.atipico ?? 2;
   const atipicos = med > 0 ? dias.filter((d) => d.u > factor * med).map((d) => d.dn) : [];
 

@@ -7,7 +7,7 @@ Aplicación web para analizar los pedidos de **Falabella y Sodimac** (export de 
 ## Cómo se usa
 
 1. Descarga el export de pedidos desde Falabella Seller Center (Excel `.xlsx`; también acepta `.xls` y `.csv`).
-2. Abre la aplicación y, en **Carga de datos**, arrastra el archivo. Puedes **reemplazar** los datos o **combinarlos** con los anteriores (por `Item id` gana el archivo más nuevo).
+2. Abre la aplicación y, en **Carga de datos**, arrastra uno o varios archivos (por ejemplo, un export por mes). Puedes **reemplazar** los datos o **agregarlos** a los anteriores. Una línea (`Item id`) que esté en más de un archivo se cuenta una vez, con el estado del archivo más reciente; si entre los archivos faltan días, la app lo avisa y no los lee como días sin ventas.
 3. Revisa **Auditoría y conciliación**: líneas leídas, totales por estado y columnas descartadas.
 4. Trabaja desde el **Centro de decisiones** (qué hacer hoy) y el **Plan de acción** (responsable, estado y seguimiento).
 5. Opcional: en *Carga de datos › Centro de datos* suma inventario, costos, competencia, visitas o publicidad para pasar de candidatos a acciones respaldadas.

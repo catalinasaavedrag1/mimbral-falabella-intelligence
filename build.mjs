@@ -3,11 +3,11 @@
 //   dist/mimbral-falabella-intelligence.html → versión local con los datos del Excel de data/ incrustados
 //     (sólo columnas no personales). No se publica ni se sube a git.
 import { build } from 'esbuild';
-import { readFileSync, writeFileSync, mkdirSync, readdirSync, existsSync } from 'node:fs';
+import { readFileSync, writeFileSync, mkdirSync, readdirSync, existsSync, statSync } from 'node:fs';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import * as XLSX from 'xlsx';
-import { parseOrders, sheetToMatrices } from './src/engine/index.js';
+import { parseOrders, sheetToMatrices, mergeRows, fileSummary, combinedAudit } from './src/engine/index.js';
 import { encodeRows } from './src/web/store.js';
 
 const ROOT = dirname(fileURLToPath(import.meta.url));
@@ -30,13 +30,25 @@ console.log(`Web (sin datos): dist/web/index.html (${(Buffer.byteLength(page('')
 
 // Versión local con datos (si hay un Excel en data/).
 const dataDir = join(ROOT, 'data');
-const files = existsSync(dataDir) ? readdirSync(dataDir).filter((f) => /\.(xlsx|xls|csv)$/i.test(f)).sort() : [];
+// Todos los Excel de data/ se combinan como en la app: del más antiguo al más nuevo, por Item id gana el más nuevo.
+const files = existsSync(dataDir) ? readdirSync(dataDir).filter((f) => /\.(xlsx|xls|csv)$/i.test(f)).sort((a, b) => statSync(join(dataDir, a)).mtimeMs - statSync(join(dataDir, b)).mtimeMs || a.localeCompare(b)) : [];
 if (files.length) {
-  const f = files[files.length - 1];
-  const wb = XLSX.read(readFileSync(join(dataDir, f)), { cellNF: true, dense: true });
-  const m = sheetToMatrices(XLSX, wb);
-  const { rows, audit } = parseOrders(m.raw, m.text, { archivo: f, hoja: m.name });
-  const payload = { rows: encodeRows(rows), audit, archivos: [{ nombre: f, fecha: new Date().toISOString(), filas: rows.length, modo: 'incluido' }] };
+  let rows = [], porArchivo = [], ultima = null;
+  const archivos = [];
+  for (const f of files) {
+    const wb = XLSX.read(readFileSync(join(dataDir, f)), { cellNF: true, dense: true });
+    const m = sheetToMatrices(XLSX, wb);
+    const p = parseOrders(m.raw, m.text, { archivo: f, hoja: m.name });
+    const r = mergeRows(rows, p.rows);
+    rows = r.rows;
+    const sum = fileSummary(f, p.audit);
+    porArchivo.push(sum);
+    archivos.push({ nombre: f, fecha: new Date().toISOString(), filas: p.rows.length, nuevas: p.rows.length - r.reemplazadas, actualizadas: r.reemplazadas, rango: sum.rango, modo: 'incluido' });
+    ultima = p.audit;
+  }
+  const audit = porArchivo.length === 1 ? { ...ultima, porArchivo, combinacion: null } : combinedAudit(porArchivo, rows, ultima);
+  const payload = { rows: encodeRows(rows), audit, archivos };
+  const f = files.join(' + ');
   const tag = `<script>window.__MFI_DATA__=${JSON.stringify(payload).replace(/</g, '\\u003c')};</script>`;
   const html = page(tag);
   writeFileSync(join(ROOT, 'dist/mimbral-falabella-intelligence.html'), html);

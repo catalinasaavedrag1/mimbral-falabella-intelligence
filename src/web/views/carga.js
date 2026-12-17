@@ -48,37 +48,52 @@ export function render(app, el) {
 function renderPedidos(app, body, vs) {
   const a = app.audit;
   body.innerHTML = `
-    <div class="drop" id="drop" tabindex="0" role="button" aria-label="Elegir el Excel de pedidos"><b>Arrastra aquí el Excel de pedidos</b> o haz clic para elegirlo<br><span class="small muted">Export de pedidos de Falabella Seller Center (.xlsx, .xls o .csv) con columnas como «SKU del vendedor», «Fecha de creacion», «Estado», «Precio pagado», «Tipo de envio».</span></div>
-    <input type="file" id="file" accept=".xlsx,.xls,.csv,.xlsm" hidden>
+    <div class="drop" id="drop" tabindex="0" role="button" aria-label="Elegir uno o varios Excel de pedidos"><b>Arrastra aquí uno o varios Excel de pedidos</b> o haz clic para elegirlos<br><span class="small muted">Exports de pedidos de Falabella Seller Center (.xlsx, .xls o .csv), por ejemplo uno por mes. Si una línea (Item id) está en más de un archivo, se cuenta una vez con el estado del archivo más reciente.</span></div>
+    <input type="file" id="file" accept=".xlsx,.xls,.csv,.xlsm" multiple hidden>
     <div class="chips" style="margin-top:8px"><span class="lbl">Al cargar</span>
       <label class="chip${(vs.modo || 'reemplazar') === 'reemplazar' ? ' on' : ''}"><input type="radio" name="modo" value="reemplazar" hidden ${(vs.modo || 'reemplazar') === 'reemplazar' ? 'checked' : ''}>Reemplazar los datos actuales</label>
-      <label class="chip${vs.modo === 'combinar' ? ' on' : ''}"><input type="radio" name="modo" value="combinar" hidden ${vs.modo === 'combinar' ? 'checked' : ''}>Combinar (por Item id gana el archivo nuevo)</label>
+      <label class="chip${vs.modo === 'combinar' ? ' on' : ''}"><input type="radio" name="modo" value="combinar" hidden ${vs.modo === 'combinar' ? 'checked' : ''}>Agregar a los datos actuales</label>
     </div>
-    ${app.lastError ? `<div class="notice warn">Último error: ${esc(app.lastError)}</div>` : ''}
+    ${app.lastError ? `<div class="notice warn">${esc(app.lastError)}</div>` : ''}
     <div class="notice info">El archivo se procesa en este navegador y se guarda sólo aquí (IndexedDB). Al leerlo se descartan nombres, RUT, direcciones, teléfonos, correos y códigos de seguimiento de los clientes: la app nunca los guarda ni los muestra.</div>
     ${app.rows.length ? `
       <div class="kpis k4">
         ${kpi('Líneas válidas', fmtInt(app.rows.length), `${fmtInt(a?.skus || 0)} SKU · ${fmtInt(a?.ordenes || 0)} órdenes`)}
         ${kpi('Período', a?.rango ? `${dayLabel(a.rango.desde)} → ${dayLabel(a.rango.hasta)}` : '—', a?.rango ? `${a.rango.dias} días` : '')}
         ${kpi('Precio pagado total', fmtMoney(a?.totales?.precioPagado), 'todas las líneas y estados')}
-        ${kpi('Archivo(s)', fmtInt(app.archivos.length), esc(app.archivos.map((x) => `${x.nombre} (${new Date(x.fecha).toLocaleDateString('es-CL')})`).join(' + ')))}
+        ${kpi('Archivos', fmtInt(app.archivos.length), a?.combinacion?.repetidas ? `${fmtInt(a.combinacion.repetidas)} líneas repetidas entre archivos` : app.archivos.length === 1 ? esc(app.archivos[0].nombre) : '')}
       </div>
+      ${archivosHtml(app)}
       <div class="chips">
         <button class="btn" id="goAudit">Ver auditoría y conciliación</button>
         ${app.origen.includes('navegador') ? `<button class="btn" id="clearData">${app.embedded() ? 'Volver a los datos incluidos en el archivo' : 'Borrar datos de este navegador'}</button>` : ''}
       </div>` : ''}`;
   const file = body.querySelector('#file'), drop = body.querySelector('#drop');
   const modo = () => body.querySelector('input[name=modo]:checked')?.value || 'reemplazar';
-  const done = async (f) => { if (f && await app.loadOrders(f, modo())) { app.lastError = null; vs.tab = 'auditoria'; app.render(); } };
+  const done = async (fs) => { if (fs?.length && await app.loadOrders([...fs], modo())) { vs.tab = 'auditoria'; app.render(); } };
   body.querySelectorAll('input[name=modo]').forEach((r) => r.addEventListener('change', () => { vs.modo = r.value; app.render(); }));
   drop.addEventListener('click', () => file.click());
   drop.addEventListener('keydown', (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); file.click(); } });
   drop.addEventListener('dragover', (e) => { e.preventDefault(); drop.classList.add('over'); });
   drop.addEventListener('dragleave', () => drop.classList.remove('over'));
-  drop.addEventListener('drop', async (e) => { e.preventDefault(); drop.classList.remove('over'); await done(e.dataTransfer.files[0]); });
-  file.addEventListener('change', async () => { await done(file.files[0]); file.value = ''; });
+  drop.addEventListener('drop', async (e) => { e.preventDefault(); drop.classList.remove('over'); await done(e.dataTransfer.files); });
+  file.addEventListener('change', async () => { await done(file.files); file.value = ''; });
   body.querySelector('#goAudit')?.addEventListener('click', () => { vs.tab = 'auditoria'; app.render(); });
   body.querySelector('#clearData')?.addEventListener('click', () => app.clearBrowserData());
+}
+
+// Archivos de pedidos cargados, su período y los días que ninguno cubre.
+function archivosHtml(app) {
+  const ar = app.archivos || [];
+  if (!ar.length) return '';
+  const c = app.ctx;
+  const huecos = c?.huecos || [];
+  const per = (r) => (r ? `${dayLabel(r.desde)} → ${dayLabel(r.hasta)}` : '—');
+  const filas = ar.map((x) => `<tr><td>${esc(x.nombre)}</td><td>${per(x.rango)}</td><td class="num">${fmtInt(x.filas)}</td><td class="num">${x.nuevas === undefined ? '—' : fmtInt(x.nuevas)}</td><td class="num">${x.actualizadas === undefined ? '—' : fmtInt(x.actualizadas)}</td><td class="num">${new Date(x.fecha).toLocaleDateString('es-CL')}</td></tr>`).join('');
+  return `<section style="margin-top:8px"><h2 style="margin-bottom:6px">Archivos de pedidos</h2>
+    <div class="tbl-scroll"><table class="mini" id="tblArchivos"><thead><tr><th>Archivo</th><th>Período</th><th class="num">Líneas</th><th class="num" title="Item id que no estaban en los archivos anteriores">Nuevas</th><th class="num" title="Item id que ya estaban: se reemplazan por la versión de este archivo">Repetidas</th><th class="num">Cargado</th></tr></thead><tbody>${filas}</tbody></table></div>
+    ${huecos.length ? `<div class="notice warn">Sin datos entre archivos: ${huecos.map((h) => (h.desde === h.hasta ? dayLabel(h.desde) : `${dayLabel(h.desde)} → ${dayLabel(h.hasta)}`)).join(', ')}. Esos días no se usan para tendencias ni pronósticos; carga el export de esas fechas para completarlos.</div>` : ar.length > 1 ? '<div class="small muted" style="margin-top:4px">Los archivos cubren el período sin días faltantes.</div>' : ''}
+  </section>`;
 }
 
 // ---------------- Centro de datos ----------------
@@ -209,7 +224,11 @@ function auditHtml(app, a) {
   const cuadra = c ? Math.round(c.T.m) === Math.round(neta) && !Object.keys(app.ui.filtros).length && c.base === 'neta' : null;
   const tbl = (head, rows) => `<div class="tbl-scroll"><table class="mini"><thead><tr>${head.map((h, i) => `<th class="${i ? 'num' : ''}">${h}</th>`).join('')}</tr></thead><tbody>${rows.map((r) => `<tr>${r.map((x, i) => `<td class="${i ? 'num' : ''}">${x}</td>`).join('')}</tr>`).join('')}</tbody></table></div>`;
   const cnt = (o) => Object.entries(o).sort((x, y) => y[1] - x[1]).map(([k, n]) => [esc(k), fmtInt(n)]);
-  return `
+  const porArchivo = a.porArchivo?.length > 1 ? `<section id="porArchivo" style="margin-bottom:10px"><h2 style="margin-bottom:6px">Por archivo</h2>${tbl(['Archivo', 'Hoja · encabezado', 'Período', 'Filas leídas', 'Líneas válidas', 'Repetidas dentro del archivo', 'Precio pagado'], [
+    ...a.porArchivo.map((x) => [esc(x.nombre), `${esc(x.hoja || '—')} · ${x.filaEncabezado ?? '—'}`, x.rango ? `${dayLabel(x.rango.desde)} → ${dayLabel(x.rango.hasta)}` : '—', fmtInt(x.filasLeidas), fmtInt(x.filasValidas), fmtInt(x.duplicadosItemId), x.precioPagado === null ? '—' : fmtMoney(x.precioPagado)]),
+    ['<b>Total de los archivos</b>', '', '', `<b>${fmtInt(a.filasLeidas)}</b>`, `<b>${fmtInt(a.filasValidas)}</b>`, `<b>${fmtInt(a.duplicadosItemId)}</b>`, `<b>${fmtMoney(a.porArchivo.reduce((x, f) => x + (f.precioPagado || 0), 0))}</b>`],
+  ])}<div class="small muted" style="margin-top:4px">${a.combinacion?.repetidas ? `${fmtInt(a.combinacion.repetidas)} líneas estaban en más de un archivo: se cuentan una vez (gana el archivo más reciente).` : 'Ninguna línea se repite entre archivos.'} La conciliación de abajo es sobre las líneas combinadas.</div>${(app.ctx?.huecos || []).length ? `<div class="notice warn">Sin datos entre archivos: ${app.ctx.huecos.map((h) => (h.desde === h.hasta ? dayLabel(h.desde) : `${dayLabel(h.desde)} → ${dayLabel(h.hasta)}`)).join(', ')}.</div>` : ''}</section>` : '';
+  return `${app.lastError ? `<div class="notice warn">${esc(app.lastError)}</div>` : ''}${porArchivo}
     <div class="grid2">
       <section>
         <h2 style="margin-bottom:6px">Conciliación con el Excel</h2>
@@ -220,8 +239,8 @@ function auditHtml(app, a) {
           ['Canceladas', fmtInt(grupoSum.cancelada?.n || 0), fmtMoney(grupoSum.cancelada?.m || 0)],
           ['Devoluciones', fmtInt(grupoSum.devolucion?.n || 0), fmtMoney(grupoSum.devolucion?.m || 0)],
         ])}</div>
-        <div class="small ${cuadra === false ? '' : 'muted'}" style="margin-top:6px">${cuadra === null ? '' : cuadra ? '✓ La venta neta de la app sin filtros coincide con la suma del Excel.' : 'Con filtros activos o con otra base de venta, la app muestra un subconjunto: quita los filtros para comparar con el total.'}</div>
-        <div style="margin-top:8px">${tbl(['Totales del archivo', 'Valor'], [
+        <div class="small ${cuadra === false ? '' : 'muted'}" style="margin-top:6px">${cuadra === null ? '' : cuadra ? (a.combinacion ? `✓ La venta neta de la app sin filtros coincide con la suma de los ${a.combinacion.archivos} Excel combinados (cada Item id una vez).` : '✓ La venta neta de la app sin filtros coincide con la suma del Excel.') : 'Con filtros activos o con otra base de venta, la app muestra un subconjunto: quita los filtros para comparar con el total.'}</div>
+        <div style="margin-top:8px">${tbl([a.combinacion ? 'Totales combinados' : 'Totales del archivo', 'Valor'], [
           ['Líneas (unidades)', fmtInt(a.totales.lineas)], ['Precio unitario (antes de cupón)', fmtMoney(a.totales.precioUnitario)], ['Cupones y descuentos', fmtMoney(a.totales.descuento)],
           ['Precio pagado', fmtMoney(a.totales.precioPagado)], ['Costo de envío cobrado (no se suma a la venta)', fmtMoney(a.totales.costoEnvio)],
         ])}</div>
@@ -238,7 +257,7 @@ function auditHtml(app, a) {
           ['Primer pedido · último pedido', a.rango ? `${dayLabel(a.rango.desde, true)} ${String(Math.floor(a.rango.primeraHora / 60)).padStart(2, '0')}:${String(a.rango.primeraHora % 60).padStart(2, '0')} · ${dayLabel(a.rango.hasta, true)} ${String(Math.floor(a.rango.ultimaHora / 60)).padStart(2, '0')}:${String(a.rango.ultimaHora % 60).padStart(2, '0')}` : '—'],
           ['Días parciales excluidos de tendencias', c?.parciales?.length ? c.parciales.map((d) => dayLabel(d)).join(', ') : 'ninguno'],
           ['Monedas', esc(a.monedas.join(', ') || '—')],
-          ...(a.combinacion ? [['Combinación: líneas actualizadas por Item id', fmtInt(a.combinacion.reemplazadas)]] : []),
+          ...(a.combinacion ? [['Archivos combinados', fmtInt(a.combinacion.archivos)], ['Líneas en los archivos · combinadas', `${fmtInt(a.combinacion.lineasArchivos)} · ${fmtInt(a.combinacion.total)}`], ['Líneas repetidas entre archivos (mismo Item id, se cuentan una vez)', fmtInt(a.combinacion.repetidas ?? a.combinacion.reemplazadas ?? 0)]] : []),
         ])}
         ${a.notaUnidades ? `<div class="small muted" style="margin-top:4px">${esc(a.notaUnidades)}</div>` : ''}
         ${(a.advertencias || []).map((w) => `<div class="notice warn">${esc(w)}</div>`).join('')}
@@ -266,8 +285,9 @@ function formulasHtml(app) {
   return `<div class="grid2">
     <section><h2 style="margin-bottom:6px">Fórmulas</h2><ul class="small">
       <li><b>Unidad</b>: cada línea del export (Item id único). <b>Venta $</b> = Σ «Precio pagado» (precio unitario − cupón); el costo de envío no se suma. <b>Venta neta</b> = Entregadas + Enviados + Listo para despachar + Pendientes.</li>
+      <li><b>Varios archivos</b>: se combinan por Item id; una línea repetida entre archivos se cuenta una vez, con la versión del archivo más reciente. Los días que ningún archivo cubre son días sin datos (no sin ventas) y no se usan para medir demanda.</li>
       <li><b>Canal</b>: «Origen del pedido». <b>Modelo</b>: «Tipo de envio» (Dropshipping / FBF). <b>Modalidad</b>: «Tipo de proveedor de envio» (Regular, Click &amp; Collect, Next Day, Same Day).</li>
-      <li><b>Días válidos</b>: se excluyen el día parcial del corte del export, los días atípicos (&gt; ${r.atipico}× la mediana diaria), los eventos del calendario y, por SKU, los días con quiebre (cancelación por falta de stock sin ventas, o stock 0 en el histórico).</li>
+      <li><b>Días válidos</b>: se excluyen los días parciales del corte del export, los días sin archivo, los días atípicos (&gt; ${r.atipico}× la mediana diaria), los eventos del calendario y, por SKU, los días con quiebre (cancelación por falta de stock sin ventas, o stock 0 en el histórico).</li>
       <li><b>Variación por horizonte</b> (3, 7, 14, 21, 30, 60, 90 días, los que el archivo permite) = (venta diaria actual − anterior) / anterior, con venta diaria = unidades / días válidos del período.</li>
       <li><b>Tendencias</b>: 11 clases según magnitud (umbrales), volumen (≥ ${r.tendencias.minVolumen} u.), diferencia mínima (${r.tendencias.minDifUnidades} u.), frecuencia y persistencia (bloques semanales). Detalle en Demanda y tendencias.</li>
       <li><b>Pronóstico</b>: promedio móvil 7/14, suavizamiento exponencial, Croston-SBA y Holt amortiguado; el método por familia se elige por menor error (WAPE) en los últimos 7 días válidos. Rango = ± error (mín. 15 %, máx. 90 %).</li>

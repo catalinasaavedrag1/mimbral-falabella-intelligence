@@ -6,6 +6,7 @@ Todo se calcula en el navegador a partir del Excel cargado y de los archivos com
 
 - **Unidad**: cada línea es una unidad (cada `Item id` es único; el export no trae cantidad). Si un archivo trae `Cantidad`, se usa.
 - **Duplicados**: se omite una línea sólo si repite un `Item id` ya leído. Varias líneas de una misma orden son legítimas.
+- **Varios archivos**: se pueden cargar varios exports a la vez (o agregarlos a los datos actuales). Se combinan por `Item id`: una línea que está en más de un archivo se cuenta una vez, con la versión del archivo más reciente (se procesan del más antiguo al más nuevo según su fecha de modificación). Un archivo que no es un export de pedidos se informa y no detiene a los demás. La auditoría muestra cada archivo, las líneas repetidas entre archivos y concilia sobre las líneas combinadas.
 - **SKU**: se leen como texto y conservan los ceros iniciales (también con celdas numéricas con formato `000000000`).
 - **Venta $** = Σ `Precio pagado` (= `Precio unitario` − `Cupon/Descuentos`). El `Costo de envio` no se suma.
 - **Canal**: `Origen del pedido` contiene «sodimac» → Sodimac; si no, Falabella.
@@ -22,9 +23,10 @@ Por SKU y para el total se arma una serie diaria (unidades, venta, FBF, Dropship
 
 | Se excluye | Regla |
 |---|---|
-| Día parcial | primer día con el primer pedido después de las 06:00, o último día con el último pedido antes de las 20:00 (corte del export) |
+| Día parcial | primer día de un archivo con el primer pedido después de las 06:00, o último día con el último pedido antes de las 20:00 (corte del export), salvo que otro archivo complete ese día |
 | Día atípico | unidades del día > 2 × mediana diaria (peak); configurable |
 | Evento | días del calendario comercial cargado |
+| Sin archivo | días entre archivos que ningún export cubre (hueco): son días sin datos, no sin ventas. También se descuentan de los días con datos de cada período comparado |
 | Quiebre (por SKU) | cancelación por falta de stock sin ventas ese día, o stock 0 en el histórico de inventario: **no se lee como baja demanda** |
 
 Las variaciones se calculan sobre la **venta diaria promedio de los días válidos** de cada período, para que un período con menos días comparables no se castigue.

@@ -20,7 +20,7 @@ window.MFI = app;
 
 // ---------------- Cálculo ----------------
 app.recompute = () => {
-  app.ctx = app.rows.length ? E.runAll(app.rows, { filtros: app.ui.filtros, base: app.ui.base, ventana: app.ui.ventana, custom: app.ui.custom, reglas: app.reglas, manualCats: app.manualCats, extras: app.extras }) : null;
+  app.ctx = app.rows.length ? E.runAll(app.rows, { archivos: app.archivos, filtros: app.ui.filtros, base: app.ui.base, ventana: app.ui.ventana, custom: app.ui.custom, reglas: app.reglas, manualCats: app.manualCats, extras: app.extras }) : null;
   app._tasks = null;
 };
 app.refresh = () => { app.recompute(); render(); };
@@ -77,11 +77,9 @@ function dataNotes() {
   if (!c) return out;
   out.push('Cada línea del export es una unidad (Item id único; el archivo no trae columna de cantidad).');
   out.push('Venta = «Precio pagado» (precio unitario menos cupón), sin costo de envío. Venta neta = entregadas + en proceso (enviados, listos para despachar y pendientes).');
-  if (c.range && a?.rango) {
-    const h = Math.floor(a.rango.primeraHora / 60), m = a.rango.primeraHora % 60;
-    if (a.rango.primeraHora > 6 * 60) out.push(`El primer día (${dayLabel(c.range.min)}) sólo tiene pedidos desde las ${String(h).padStart(2, '0')}:${String(m).padStart(2, '0')}: es un día parcial (corte del export) y no se usa para tendencias ni pronósticos.`);
-    if (a.rango.ultimaHora < 20 * 60) out.push(`El último día (${dayLabel(c.range.max)}) termina a las ${Math.floor(a.rango.ultimaHora / 60)}:${String(a.rango.ultimaHora % 60).padStart(2, '0')}: puede estar incompleto.`);
-  }
+  if (c.parciales?.length) out.push(`Días parciales (corte del export a mitad de día): ${c.parciales.map((d) => dayLabel(d)).join(', ')}. No se usan para tendencias ni pronósticos.`);
+  if (c.huecos?.length) out.push(`Ningún archivo cubre ${c.huecos.map((h) => (h.desde === h.hasta ? dayLabel(h.desde) : `${dayLabel(h.desde)} → ${dayLabel(h.hasta)}`)).join(', ')}: son días sin datos, no sin ventas. No se usan para tendencias ni pronósticos, y las comparaciones de períodos que los incluyan muestran menos venta. Carga el export de esas fechas para completarlos.`);
+  if ((app.audit?.combinacion?.repetidas || 0) > 0) out.push(`${fmtInt(app.audit.combinacion.repetidas)} líneas estaban en más de un archivo (mismo Item id): se cuentan una vez, con el estado del archivo más reciente.`);
   if (c.atipicos.length) out.push(`Días atípicos (más de ${c.reglas.atipico}× la mediana diaria de ${fmtInt(c.mediana)} u.): ${c.atipicos.map((d) => dayLabel(d)).join(', ')}. ${c.reglas.tendencias.excluirAtipicos ? 'Se excluyen del cálculo de tendencias y pronósticos.' : 'Se incluyen en tendencias (parámetro).'}`);
   if (c.W.prevConDatos < c.W.prevDias) out.push(`El período anterior tiene datos en ${c.W.prevConDatos} de ${c.W.prevDias} días: la variación está subestimada o no es comparable.`);
   if (c.H) {
@@ -281,32 +279,55 @@ async function readMatrices(file) {
   return E.sheetToMatrices(XLSX, wb);
 }
 
-app.loadOrders = async (file, modo = 'reemplazar') => {
-  showLoading(`Leyendo ${file.name}…`);
-  await new Promise((r) => setTimeout(r, 30));
+// Uno o varios exports de pedidos. Se combinan por Item id: si una línea aparece en más de un archivo gana la
+// del archivo más reciente (se procesan del más antiguo al más nuevo según su fecha de modificación). Un archivo
+// que no se puede leer no detiene a los demás: se informa y se cargan los válidos.
+app.loadOrders = async (files, modo = 'reemplazar') => {
+  const lista = [...(files instanceof File ? [files] : files || [])].sort((x, y) => (x.lastModified || 0) - (y.lastModified || 0) || x.name.localeCompare(y.name));
+  if (!lista.length) return false;
+  const leidos = [], fallas = [];
   try {
-    const m = await readMatrices(file);
-    const { rows, audit } = E.parseOrders(m.raw, m.text, { archivo: file.name, hoja: m.name });
-    if (!rows.length) throw new Error('El archivo no tiene líneas válidas.');
-    let final = rows, reemplazadas = 0;
-    const archivo = { nombre: file.name, fecha: new Date().toISOString(), filas: rows.length, modo };
-    if (modo === 'combinar' && app.rows.length) {
-      const r = E.mergeRows(app.rows, rows);
-      final = r.rows; reemplazadas = r.reemplazadas;
-      app.archivos = [...app.archivos, archivo];
-    } else app.archivos = [archivo];
-    const resumen = E.summarize(final);
-    app.audit = { ...audit, ...(modo === 'combinar' ? resumen : {}), combinacion: modo === 'combinar' ? { reemplazadas, total: final.length } : null };
+    for (const [i, file] of lista.entries()) {
+      showLoading(lista.length > 1 ? `Leyendo ${i + 1} de ${lista.length}: ${file.name}…` : `Leyendo ${file.name}…`);
+      await new Promise((r) => setTimeout(r, 30));
+      try {
+        const m = await readMatrices(file);
+        const { rows, audit } = E.parseOrders(m.raw, m.text, { archivo: file.name, hoja: m.name });
+        if (!rows.length) throw new Error('el archivo no tiene líneas válidas.');
+        leidos.push({ file, rows, audit });
+      } catch (err) {
+        console.error(err);
+        fallas.push(/No se reconoce el formato/.test(err.message) ? `${file.name} (no es un export de pedidos)` : `${file.name} (${err.message})`);
+      }
+    }
+    if (!leidos.length) throw new Error(`${fallas.join(' · ')}${fallas.some((f) => f.includes('no es un export')) ? '. Si es inventario, costos u otra fuente, súbelo en Centro de datos.' : ''}`);
+    const combinar = modo === 'combinar' && app.rows.length;
+    let final = combinar ? app.rows : [];
+    let porArchivo = combinar ? (app.audit?.porArchivo || (app.audit ? [E.fileSummary(app.archivos.map((x) => x.nombre).join(' + ') || 'Datos anteriores', app.audit)] : [])) : [];
+    const archivos = combinar ? [...app.archivos] : [];
+    let actualizadas = 0;
+    for (const { file, rows, audit } of leidos) {
+      const r = E.mergeRows(final, rows);
+      final = r.rows;
+      actualizadas += r.reemplazadas;
+      const sum = E.fileSummary(file.name, audit);
+      porArchivo = [...porArchivo, sum];
+      archivos.push({ nombre: file.name, fecha: new Date().toISOString(), filas: rows.length, nuevas: rows.length - r.reemplazadas, actualizadas: r.reemplazadas, rango: sum.rango, modo });
+    }
+    const unico = porArchivo.length === 1;
+    app.audit = unico ? { ...leidos[0].audit, porArchivo, combinacion: null } : E.combinedAudit(porArchivo, final, leidos[leidos.length - 1].audit);
+    app.archivos = archivos;
     app.rows = final;
     app.origen = 'Datos cargados en este navegador';
     app.ui.filtros = {};
+    app.lastError = fallas.length ? `No se cargó: ${fallas.join(' · ')}.${fallas.some((f) => f.includes('no es un export')) ? ' Si es inventario, costos u otra fuente, súbelo en Centro de datos.' : ''}` : null;
     await idbSet('data', { rows: encodeRows(final), audit: app.audit, archivos: app.archivos });
     app.refresh();
-    toast(`${fmtInt(rows.length)} líneas leídas de ${file.name}${reemplazadas ? ` · ${reemplazadas} actualizadas por Item id` : ''}`, 3500);
+    const nLineas = leidos.reduce((x, l) => x + l.rows.length, 0);
+    toast(`${leidos.length > 1 ? `${leidos.length} archivos · ` : ''}${fmtInt(nLineas)} líneas leídas${leidos.length === 1 ? ` de ${leidos[0].file.name}` : ''}${actualizadas ? ` · ${fmtInt(actualizadas)} repetidas por Item id (gana el archivo más reciente)` : ''}${fallas.length ? ` · ${fallas.length} con error` : ''}`, fallas.length ? 7000 : 4000);
     return true;
   } catch (err) {
-    console.error(err);
-    toast(`No se pudo leer el archivo: ${err.message}`, 6000);
+    toast(`No se pudo leer: ${err.message}`, 7000);
     app.lastError = err.message;
     render();
     return false;

@@ -5,7 +5,7 @@ import { abc, xyz } from './reports.js';
 import { resolveCategories } from './categories.js';
 import { buildExtrasIndex } from './extras.js';
 import { mergeRules } from './config.js';
-import { buildSeries, partialDays } from './series.js';
+import { buildSeries, partialDays, coverage } from './series.js';
 import { runTrends } from './trends.js';
 import { runForecast } from './forecast.js';
 import { norm } from './util.js';
@@ -42,7 +42,10 @@ export function runAll(rows, st = {}) {
   for (const [sku, rec] of ex.catalogo) if (rec.categoria) master[sku] = rec.categoria;
   for (const [sku, rec] of ex.categorias) if (rec.categoria) master[sku] = rec.categoria;
   const cats = resolveCategories(names, master, st.manualCats || {});
-  const ctx = analyze(rows, { filtros: st.filtros || {}, base: st.base || reglas.base, ventana: st.ventana ?? reglas.ventana, custom: st.custom, cats, reglas });
+  // Cobertura de los archivos cargados (con varios exports puede haber huecos entre ellos).
+  const cob = coverage(st.archivos);
+  const sinArchivo = cob?.sinArchivo || [];
+  const ctx = analyze(rows, { filtros: st.filtros || {}, base: st.base || reglas.base, ventana: st.ventana ?? reglas.ventana, custom: st.custom, cats, reglas, sinArchivo });
   if (ctx.vacio) return ctx;
   ctx.reglas = reglas;
   ctx.ex = ex;
@@ -51,8 +54,10 @@ export function runAll(rows, st = {}) {
   // Tarifas FBF por categoría → por SKU (si el SKU no tiene la suya).
   if (ex.tarifasCat.size) for (const s of ctx.list) if (!ex.tarifas.get(s.sku)) { const t = ex.tarifasCat.get(norm(s.cat)); if (t) ex.tarifas.set(s.sku, t); }
   // Días parciales (corte del export) y eventos del calendario comercial.
-  const parc = partialDays(rows);
+  const parc = cob ? { dias: cob.parciales } : partialDays(rows);
   ctx.parciales = parc.dias;
+  ctx.sinArchivo = sinArchivo;
+  ctx.huecos = cob?.huecos || [];
   const eventos = new Set(), eventosFuturos = new Map(), eventosSinFactor = [];
   for (const e of ex.calendario) {
     for (let d = e.desde; d <= e.hasta; d++) {
@@ -67,7 +72,7 @@ export function runAll(rows, st = {}) {
   const censura = new Map();
   for (const [sku, m] of ex.histInv) { const z = new Set(); for (const [d, st0] of m) if (st0 <= 0) z.add(d); if (z.size) censura.set(sku, z); }
   ctx.eventos = [...eventos].sort((a, b) => a - b);
-  ctx.ser = buildSeries(ctx, { excluirAtipicos: !!reglas.tendencias.excluirAtipicos, eventos, parciales: parc.dias, censura });
+  ctx.ser = buildSeries(ctx, { excluirAtipicos: !!reglas.tendencias.excluirAtipicos, eventos, parciales: parc.dias, sinArchivo, censura });
   runTrends(ctx, ctx.ser, reglas);
   runForecast(ctx, ctx.ser, reglas, { eventosFuturos, eventosSinFactor });
   runOpportunities(ctx, reglas, ex);

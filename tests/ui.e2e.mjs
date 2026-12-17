@@ -53,6 +53,31 @@ await page.waitForFunction(() => document.querySelector('.tabs button.on')?.text
 assert.ok(await page.isVisible('text=coincide con la suma del Excel'));
 log('carga del Excel y conciliación en pantalla');
 
+// 1b. Varios Excel a la vez: el mismo export partido en dos archivos que se traslapan 3 días.
+const txt = XLSX.utils.sheet_to_json(wbN.Sheets[mN.name], { header: 1, raw: false, defval: '' });
+const iFecha = txt[0].findIndex((h) => /^fecha de creaci/i.test(String(h).trim()));
+const corte = ctx.range.min + Math.floor((ctx.range.max - ctx.range.min) / 2);
+const parte = (nombre, ok) => {
+  const w = XLSX.utils.book_new();
+  XLSX.utils.book_append_sheet(w, XLSX.utils.aoa_to_sheet([txt[0], ...txt.slice(1).filter((r) => { const f = E.parseDateTime(r[iFecha]); return f && ok(f.dn); })]), 'Sheet 1');
+  const p = join(tmp, nombre);
+  writeFileSync(p, XLSX.write(w, { type: 'buffer', bookType: 'xlsx' }));
+  return p;
+};
+const p1 = parte('pedidos-parte-1.xlsx', (d) => d <= corte + 1), p2 = parte('pedidos-parte-2.xlsx', (d) => d >= corte - 1);
+await page.click('.tabs button[data-tab="pedidos"]');
+await page.setInputFiles('#file', [p1, p2]);
+await page.waitForFunction(() => document.querySelector('.tabs button.on')?.textContent.includes('Auditoría'), null, { timeout: 20000 });
+assert.ok(await page.isVisible('text=coincide con la suma de los 2 Excel combinados'));
+assert.equal(await page.locator('#porArchivo table.mini tbody tr').count(), 3, 'una fila por archivo y el total');
+await page.click('.tabs button[data-tab="pedidos"]');
+assert.equal(await page.locator('#tblArchivos tbody tr').count(), 2);
+assert.ok(await page.isVisible('text=sin días faltantes'));
+await go('inicio');
+assert.equal(await kpiText('Ventas del período'), E.fmtMoney(ctx.T.m), 'dos archivos traslapados = el export completo');
+await go('carga');
+log('dos Excel a la vez: combinados por Item id y conciliados con el total');
+
 // 2. KPI de inicio = motor.
 await go('inicio');
 assert.equal(await kpiText('Ventas del período'), E.fmtMoney(ctx.T.m));

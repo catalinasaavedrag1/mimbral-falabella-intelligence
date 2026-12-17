@@ -338,6 +338,47 @@ export function mergeRows(prev, next) {
   return { rows: [...byId.values()], reemplazadas };
 }
 
+// Resumen compacto de la auditoría de un archivo (se guarda uno por archivo cargado).
+export function fileSummary(nombre, a) {
+  return {
+    nombre, hoja: a.hoja || '', filaEncabezado: a.filaEncabezado ?? null,
+    filasLeidas: a.filasLeidas || 0, filasValidas: a.filasValidas || 0, filasVacias: a.filasVacias || 0, duplicadosItemId: a.duplicadosItemId || 0,
+    descartadas: { sinSku: a.descartadas?.sinSku || 0, sinFecha: a.descartadas?.sinFecha || 0, sinPrecio: a.descartadas?.sinPrecio || 0 },
+    rango: a.rango ? { desde: a.rango.desde, hasta: a.rango.hasta, primeraHora: a.rango.primeraHora, ultimaHora: a.rango.ultimaHora } : null,
+    lineas: a.totales?.lineas ?? a.filasValidas ?? 0, precioPagado: a.totales?.precioPagado ?? null,
+    advertencias: a.advertencias || [],
+  };
+}
+
+/**
+ * Auditoría de varios archivos combinados: totales y conteos sobre las líneas finales (cada Item id una vez),
+ * controles de lectura sumados por archivo y cuántas líneas se repetían entre archivos.
+ * @param {ReturnType<typeof fileSummary>[]} porArchivo  en el orden en que se combinaron (el último gana)
+ * @param {object[]} rows  líneas combinadas
+ * @param {object} ultima  auditoría completa del último archivo leído (columnas y notas)
+ */
+export function combinedAudit(porArchivo, rows, ultima = {}) {
+  const sum = (f) => porArchivo.reduce((a, x) => a + (f(x) || 0), 0);
+  const s = summarize(rows);
+  const lineasArchivos = sum((x) => x.filasValidas);
+  const advertencias = porArchivo.flatMap((x) => (x.advertencias || []).map((w) => `${x.nombre}: ${w}`));
+  if (s.monedas.length > 1) advertencias.push(`Los archivos mezclan monedas (${s.monedas.join(', ')}); los montos se suman sin convertir.`);
+  return {
+    ...s,
+    archivo: porArchivo.map((x) => x.nombre).join(' + '),
+    hoja: [...new Set(porArchivo.map((x) => x.hoja).filter(Boolean))].join(', '),
+    filaEncabezado: [...new Set(porArchivo.map((x) => x.filaEncabezado).filter((x) => x !== null))].join(', '),
+    filasLeidas: sum((x) => x.filasLeidas), filasValidas: lineasArchivos, filasVacias: sum((x) => x.filasVacias),
+    duplicadosItemId: sum((x) => x.duplicadosItemId),
+    descartadas: { sinSku: sum((x) => x.descartadas.sinSku), sinFecha: sum((x) => x.descartadas.sinFecha), sinPrecio: sum((x) => x.descartadas.sinPrecio) },
+    columnas: ultima.columnas || { total: 0, reconocidas: [], faltantesOpcionales: [], noUsadas: [], personales: [] },
+    notaUnidades: ultima.notaUnidades,
+    advertencias,
+    porArchivo,
+    combinacion: { archivos: porArchivo.length, lineasArchivos, repetidas: lineasArchivos - rows.length, total: rows.length },
+  };
+}
+
 // Lector de hojas con SheetJS (se pasa la librería para no acoplar el motor a ella).
 export function sheetToMatrices(XLSX, wb, preferName) {
   const name = preferName && wb.SheetNames.includes(preferName) ? preferName : pickSheet(XLSX, wb);

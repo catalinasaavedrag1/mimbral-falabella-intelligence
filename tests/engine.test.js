@@ -373,3 +373,45 @@ test('cada recomendación trae datos, regla, nivel y confianza', () => {
     assert.ok(o.confianza);
   }
 });
+
+// ───────────────────────── Varios archivos de pedidos ─────────────────────────
+const partes = (filtro) => { const [h, ...r] = aoa; return [h, ...r.filter((x) => filtro(E.parseDateTime(x[3]).dn - E.keyToDay('2026-11-01')))]; };
+const leer = (nombre, m) => { const p = E.parseOrders(m, null, { archivo: nombre }); return { nombre, ...p, sum: E.fileSummary(nombre, p.audit) }; };
+
+test('varios archivos: se combinan por Item id sin duplicar y la auditoría concilia con el total', () => {
+  const todo = parsed();
+  const a = leer('noviembre-1.xlsx', partes((d) => d <= 18)), b = leer('noviembre-2.xlsx', partes((d) => d >= 15));
+  const m1 = E.mergeRows([], a.rows), m2 = E.mergeRows(m1.rows, b.rows);
+  assert.equal(m2.rows.length, todo.rows.length, 'la unión tiene las mismas líneas que el archivo completo');
+  const solapadas = b.rows.filter((r) => a.rows.some((x) => x.id === r.id)).length;
+  assert.ok(solapadas > 0);
+  assert.equal(m2.reemplazadas, solapadas);
+  const au = E.combinedAudit([a.sum, b.sum], m2.rows, b.audit);
+  assert.equal(au.combinacion.archivos, 2);
+  assert.equal(au.combinacion.repetidas, solapadas);
+  assert.equal(au.filasValidas, a.rows.length + b.rows.length);
+  assert.equal(au.totales.precioPagado, todo.audit.totales.precioPagado, 'totales sobre las líneas combinadas');
+  const ctxM = E.runAll(m2.rows, { archivos: [{ rango: a.sum.rango }, { rango: b.sum.rango }] });
+  const ctxT = E.runAll(todo.rows, {});
+  assert.equal(ctxM.T.m, ctxT.T.m);
+  assert.deepEqual(ctxM.huecos, []);
+});
+
+test('varios archivos: los días que ningún archivo cubre no se leen como días sin ventas', () => {
+  const a = leer('a.xlsx', partes((d) => d <= 14)), b = leer('b.xlsx', partes((d) => d >= 20));
+  const cob = E.coverage([{ rango: a.sum.rango }, { rango: b.sum.rango }]);
+  assert.deepEqual(cob.huecos.map((h) => [E.dayKey(h.desde), E.dayKey(h.hasta)]), [[E.dayKey(a.sum.rango.hasta + 1), E.dayKey(b.sum.rango.desde - 1)]]);
+  assert.ok(cob.parciales.includes(a.sum.rango.hasta) && cob.parciales.includes(b.sum.rango.desde), 'bordes cortados a mitad de día');
+  const rows = E.mergeRows(a.rows, b.rows).rows;
+  const ctx = E.runAll(rows, { archivos: [{ rango: a.sum.rango }, { rango: b.sum.rango }] });
+  for (const d of cob.sinArchivo) {
+    const i = d - ctx.ser.a;
+    assert.equal(ctx.ser.valid[i], 0);
+    assert.equal(ctx.ser.motivo[i], 'sin archivo');
+  }
+  const sinCob = E.runAll(rows, {});
+  assert.ok(ctx.W.prevConDatos <= sinCob.W.prevConDatos, 'el período anterior descuenta los días sin archivo');
+  // Un solo archivo: mismos días parciales que la regla clásica.
+  const uno = E.coverage([{ rango: E.fileSummary('x', parsed().audit).rango }]);
+  assert.deepEqual(uno.parciales, E.partialDays(parsed().rows).dias);
+});
